@@ -1,19 +1,20 @@
 # YouTube Lite
 
-A lightweight, independent web video player for direct **MP4**, **WebM**, and **HLS** streams. Paste a link, press Play, and the video streams straight from its host to the browser. No account, no upload, no database, no media proxy.
+A lightweight web video player for **YouTube** links and direct **MP4**, **WebM**, and **HLS** streams. Paste a link, press Play, and the video plays right on the page. No account, no upload, no database, no media proxy.
 
-Built for phones and low-power tablets: native HTML5 controls, a dark charcoal interface with a restrained violet accent, and hls.js loaded **only** when a browser needs it.
+Built for phones and low-power tablets: native HTML5 controls for direct media, YouTube's official embedded player for YouTube links, a dark charcoal interface with a restrained violet accent, and hls.js loaded **only** when a browser needs it.
 
 > YouTube Lite is not affiliated with YouTube or Google. Use it only with media you own, operate, or are authorized to distribute or embed.
 
 ## Features
 
-- **Direct URL playback** — paste a link or pick one of the enabled demo streams.
+- **YouTube links on the page** — paste a `youtube.com/watch`, `youtu.be`, Shorts, Live, or embed link (with or without `https://`) and it plays in YouTube's official privacy-enhanced embed (`youtube-nocookie.com`) inside the player. No extraction, no download, no redirect to YouTube; the link is parsed locally and never sent to this site's server.
+- **Direct URL playback** — paste a direct link or pick one of the enabled demo streams.
 - **Progressive MP4 and WebM** through the browser's native `<video>` element. The app server never downloads or buffers media; byte-range seeking works whenever the media host supports `Range`.
 - **HLS with automatic fallback** — native HLS when the browser reports support, otherwise `hls.js` (dynamically imported as a separate chunk).
 - **HLS quality control** — when hls.js is active, quality options come from the manifest's real levels (`Auto` plus declared resolutions/bitrates). Native HLS quality stays browser-managed and is shown as `Auto` (disabled).
 - **Playback controls** — native play/pause/seek/volume/captions/fullscreen, plus a touch-sized playback-speed selector, HLS quality selector, and a fullscreen button that keeps the toolbar and metadata visible.
-- **Honest media slate** — format, current playback resolution, duration, and live playback status (`Loading`, `Ready`, `Playing`, `Paused`, `Buffering`, `Ended`, `Error`).
+- **Honest media slate** — format, current playback resolution, duration, and live playback status (`Loading`, `Ready`, `Playing`, `Paused`, `Buffering`, `Ended`, `Error`). For YouTube links it shows `YouTube / Official embed` and `Embedded / YouTube player` instead of inventing stream details.
 - **Strict URL and host validation** — shared client/server rules, a configurable media-host allowlist, DNS + public-IP checks, and redirect re-validation on the server.
 - **Clear errors** — invalid URLs, blocked hosts, unsupported formats, 401/403/410 expired links, 404s, CORS/host blocks, unsupported codecs, HLS failures, DRM-protected streams, and 30-second playback/stall timeouts. Loading can never spin forever.
 - **Two device-local preferences** — *Data saver for HLS* (caps automatic quality to the player size, on by default) and *Remember my last link* (off by default).
@@ -26,7 +27,7 @@ Built for phones and low-power tablets: native HTML5 controls, a dark charcoal i
 | Framework | Next.js 16 (App Router), React 19, TypeScript 5 |
 | Styling | Tailwind CSS 4, shadcn/ui-style components (Radix Dialog + Switch, CVA, `tailwind-merge`) |
 | Icons / fonts | Lucide icons, Manrope + JetBrains Mono via `next/font` (self-hosted at build) |
-| Playback | Native HTML5 `<video>`, `hls.js` 1.7 (lazy-loaded) |
+| Playback | Native HTML5 `<video>`, `hls.js` 1.7 (lazy-loaded), YouTube official IFrame embed (`youtube-nocookie.com`) |
 | Backend | One Next.js Route Handler (`POST /api/media/inspect`) on the Node.js runtime |
 | Tests | Vitest 5 |
 
@@ -45,7 +46,7 @@ npm run dev
 
 Open <http://localhost:3000>. On PowerShell use `Copy-Item .env.example .env.local` instead of `cp`.
 
-Click **MP4 Flower**, **WebM Flower**, or **HLS Mux test** to verify playback, or paste any direct link from an enabled host.
+Paste any YouTube video link to play it on the page, click **MP4 Flower**, **WebM Flower**, or **HLS Mux test** to verify direct playback, or paste any direct link from an enabled host.
 
 ### Production locally
 
@@ -64,12 +65,14 @@ npm start
 
 `MEDIA_ALLOWED_HOSTS` is read at request time on the server (`export const dynamic = "force-dynamic"`), so container and serverless deployments can change it without rebuilding. Invalid entries (schemes, paths, ports, IP literals, `localhost`, `*.local`, malformed wildcards) are ignored. Up to 100 hosts are kept.
 
-Only `https://` URLs on the default port 443 from public domains can pass. See [`.env.example`](.env.example) and [docs/SECURITY.md](docs/SECURITY.md).
+Only `https://` URLs on the default port 443 from public domains can pass. `MEDIA_ALLOWED_HOSTS` applies to **direct media links only** — YouTube links play through YouTube's official embed and never touch the allowlist or the inspect endpoint. See [`.env.example`](.env.example) and [docs/SECURITY.md](docs/SECURITY.md).
 
 ## How it works
 
 ```text
 Browser (HomeShell)
+  0. parseYouTubeUrl(input)                        pure check; if it is a YouTube video link,
+                                                   render the official youtube-nocookie.com embed (no server call)
   1. validateMediaUrl(input, allowedHosts)         shared pure check, no network
   2. POST /api/media/inspect { url }               same-origin, JSON, <= 2 KB
        └─ server re-validates allowlist + protocol + port + credentials
@@ -84,6 +87,7 @@ Browser (HomeShell)
 ```
 
 - There is **no media proxy**. The inspect endpoint only returns JSON metadata (`format`, `mimeType`, `sizeBytes`, `acceptsRanges`, canonical URLs).
+- YouTube links never reach the server: the browser validates the video ID, clears any direct-media playback, and mounts an `<iframe>` pointing at `https://www.youtube-nocookie.com/embed/<id>`. YouTube's player streams its own media; the app does not extract stream URLs, decipher signatures, or download anything.
 - The browser plays the validated post-redirect URL directly. HLS playlists and segments are requested by native HLS or hls.js straight from the media host.
 - Switching videos calls `hls.destroy()`, removes every hls.js and `<video>` listener owned by the engine, pauses and detaches the old source, and clears all timers.
 - A 30-second watchdog covers manifest loading, metadata waiting, and stalled rebuffering.
@@ -128,7 +132,7 @@ Failure (`{ "ok": false, "error": { "code, message } }`) with codes such as `INV
 | `npm start` | Serve the production build |
 | `npm run lint` | ESLint 10 with `eslint-config-next` |
 | `npm run typecheck` | `tsc --noEmit` |
-| `npm test` | Vitest run (135 tests, 9 files) |
+| `npm test` | Vitest run (187 tests, 10 files) |
 | `npm run test:watch` | Vitest watch mode |
 | `npm run check` | lint → typecheck → unit tests → production build |
 
@@ -172,6 +176,7 @@ Failure (`{ "ok": false, "error": { "code, message } }`) with codes such as `INV
 │       ├── samples.ts                   demo streams filtered by allowlist
 │       ├── ssrf.ts                      public-IP and DNS checks
 │       ├── url-validation.ts            shared URL/allowlist validation
+│       ├── youtube.ts                   YouTube link parsing + embed URL builder
 │       └── utils.ts                     cn()
 ├── next.config.ts                       security headers + Tailwind Turbopack loader
 ├── vitest.config.mts
@@ -191,7 +196,7 @@ npm run build
 npm run check
 ```
 
-Unit tests cover URL validation, allowlist restrictions, protocol abuse, media-format detection, SSRF/IP classification, metadata inspection (HEAD fallback, redirects, MIME validation, HTTP errors, timeouts), the API request handler (size limits, rate limiting, error mapping), preferences storage, the playback engine (progressive init, codec checks, native HLS, hls.js fallback, quality switching, error mapping, media-error recovery, timeouts, cleanup, async races), and rate limiting.
+Unit tests cover YouTube link parsing and embed URLs (watch, youtu.be, Shorts, Live, embed, timestamps, scheme-less input, rejected playlist/channel pages), URL validation, allowlist restrictions, protocol abuse, media-format detection, SSRF/IP classification, metadata inspection (HEAD fallback, redirects, MIME validation, HTTP errors, timeouts), the API request handler (size limits, rate limiting, error mapping), preferences storage, the playback engine (progressive init, codec checks, native HLS, hls.js fallback, quality switching, error mapping, media-error recovery, timeouts, cleanup, clear(), async races), and rate limiting.
 
 Browser verification was performed with Playwright Core driving installed Chrome 159 in headless mode. See [docs/IMPLEMENTATION_REPORT.md](docs/IMPLEMENTATION_REPORT.md) for the matrix and results.
 
@@ -230,8 +235,11 @@ Detailed instructions for Node hosting, serverless platforms, reverse proxies, a
 
 ## Scope and known limitations
 
-YouTube Lite deliberately does **not** extract YouTube streams, decipher signatures, circumvent DRM, proxy or disguise traffic, or download protected content.
+YouTube links play **only through YouTube's official embedded player** (`youtube-nocookie.com`). YouTube Lite deliberately does **not** extract YouTube stream URLs, decipher signatures, circumvent DRM, proxy or disguise traffic, or download content. Because playback uses YouTube's own player, its controls, quality menu, captions, ads (when YouTube serves them), and availability rules apply.
 
+- A YouTube video can still refuse to play inside the embed when its owner disables embedding, or when it is age-restricted, region-blocked, private, or removed. The app cannot override those restrictions.
+- YouTube's embed is third-party content loaded only after you press Play on a YouTube link; it may set cookies and collect playback data under Google's policies. See the privacy note in the footer.
+- For YouTube links the app's speed, quality, and duration controls are disabled because playback is managed by YouTube's player; fullscreen still expands the whole player card.
 - DRM/encrypted HLS (`keySystemError`) is rejected with a clear message.
 - Very old Chromium versions below the Next.js 16 baseline are not supported; see the browser support document for the tested matrix.
 - Native HLS/progressive playback errors are intentionally opaque in browsers, so a generic blocked/codec/expired message is shown when the cause cannot be identified.

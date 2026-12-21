@@ -18,11 +18,11 @@ const jetbrainsMono = JetBrains_Mono({
 export const metadata: Metadata = {
   title: "YouTube Lite — Your link. On screen. Nothing else.",
   description:
-    "A lightweight, independent web video player for direct MP4, WebM, and HLS streams. No account, no uploads, no clutter.",
+    "A lightweight web video player for YouTube links and direct MP4, WebM, and HLS streams. No account, no uploads, no clutter.",
   applicationName: "YouTube Lite",
   openGraph: {
     title: "YouTube Lite — Your link. On screen. Nothing else.",
-    description: "A lightweight, independent web player for direct MP4, WebM, and HLS streams.",
+    description: "A lightweight web player for YouTube links and direct MP4, WebM, and HLS streams.",
     type: "website",
   },
 };

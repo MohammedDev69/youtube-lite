@@ -9,15 +9,17 @@ export function SiteFooter() {
         <div>
           <p className="font-mono text-[10px] font-medium uppercase tracking-[0.2em] text-muted-foreground">Privacy</p>
           <p className="mt-3 max-w-sm text-[13px] leading-relaxed text-muted-foreground">
-            No accounts, uploads, or analytics scripts. Links are checked against this site&apos;s allowlist, then your
-            browser streams directly from the media host &mdash; which can see your IP address like any website.
+            No accounts, uploads, or analytics scripts. Direct links are checked against this site&apos;s allowlist, then
+            your browser streams from the media host. YouTube links load YouTube&apos;s official embedded player
+            (youtube-nocookie.com) only when you press Play.
           </p>
         </div>
 
         <div>
           <p className="font-mono text-[10px] font-medium uppercase tracking-[0.2em] text-muted-foreground">Formats</p>
           <p className="mt-3 text-[13px] leading-relaxed text-muted-foreground">
-            MP4 <span className="text-muted-foreground/50">/</span> WebM <span className="text-muted-foreground/50">/</span> HLS
+            YouTube <span className="text-muted-foreground/50">/</span> MP4{" "}
+            <span className="text-muted-foreground/50">/</span> WebM <span className="text-muted-foreground/50">/</span> HLS
             <span className="mt-1 block text-muted-foreground">H.264 + AAC gives the widest browser support.</span>
           </p>
         </div>

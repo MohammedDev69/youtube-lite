@@ -5,6 +5,7 @@ const isProduction = process.env.NODE_ENV === "production";
 // Next.js injects inline hydration scripts and style attributes, so
 // 'unsafe-inline' is required for those directives. Media and connect sources
 // stay on HTTPS; the allowlist is enforced by the app and the inspect API.
+// YouTube's official embed is the only third-party frame allowed.
 const contentSecurityPolicy = [
   "default-src 'self'",
   "script-src 'self' 'unsafe-inline'",
@@ -13,6 +14,7 @@ const contentSecurityPolicy = [
   "font-src 'self' data:",
   "media-src 'self' https: blob:",
   "connect-src 'self' https:",
+  "frame-src https://www.youtube-nocookie.com https://www.youtube.com",
   "worker-src 'self' blob:",
   "frame-ancestors 'none'",
   "base-uri 'self'",

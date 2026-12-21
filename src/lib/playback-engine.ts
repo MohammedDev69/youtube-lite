@@ -53,6 +53,8 @@ export interface PlaybackEngineOptions {
 
 export interface PlaybackEngine {
   load(source: EngineSource, options?: { dataSaver?: boolean }): Promise<void>;
+  /** Stops the current source and returns to idle while keeping the engine usable. */
+  clear(): void;
   setQuality(selection: QualitySelection): void;
   setDataSaver(enabled: boolean): void;
   destroy(): void;
@@ -216,6 +218,20 @@ class DefaultPlaybackEngine implements PlaybackEngine {
       return;
     }
     this.startHlsJs(source, HlsCtor);
+  }
+
+  clear(): void {
+    if (this.destroyed) return;
+    this.loadToken += 1;
+    const hadSource = this.mediaAttached || this.hls !== null;
+    this.source = null;
+    this.levels = [];
+    this.quality = "auto";
+    this.mediaRecovered = false;
+    this.releaseSource(hadSource);
+    this.callbacks.onQualities?.([], "auto");
+    this.callbacks.onTimeInfo?.(EMPTY_TIME_INFO);
+    this.setPhase("idle");
   }
 
   setQuality(selection: QualitySelection): void {

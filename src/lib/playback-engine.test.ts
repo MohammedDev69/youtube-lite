@@ -728,4 +728,53 @@ describe("timeouts and cleanup", () => {
     expect(h.video.src).toBe("");
     expect(h.video.playCalls).toBe(0);
   });
+
+  it("clear() stops the active source, returns to idle, and keeps the engine usable", async () => {
+    const h = setup();
+    await h.engine.load(HLS_SOURCE);
+    const hls = FakeHls.instances[0];
+    hls.emit(MANIFEST, { levels: [{ height: 720, bitrate: 2_000_000 }] });
+    h.video.dispatch("canplay");
+    h.video.dispatch("playing");
+    const listenersBefore = h.video.totalListeners();
+
+    h.engine.clear();
+
+    expect(hls.offCalls).toBeGreaterThanOrEqual(2);
+    expect(hls.destroyCalls).toBe(1);
+    expect(hls.handlers.size).toBe(0);
+    expect(h.video.pauseCalls).toBeGreaterThanOrEqual(1);
+    expect(h.video.src).toBe("");
+    expect(lastPhase(h.onPhase)).toBe("idle");
+    expect(h.onMode).toHaveBeenLastCalledWith(null);
+    expect(h.onQualities).toHaveBeenLastCalledWith([], "auto");
+    expect(h.onTimeInfo).toHaveBeenLastCalledWith({ width: null, height: null, duration: null, isLive: false });
+    expect(h.video.totalListeners()).toBe(listenersBefore);
+
+    // Stale events from the cleared source must not surface as errors.
+    hls.emit(HLS_ERROR, { fatal: true, type: "networkError" });
+    h.video.dispatch("error");
+    expect(h.onError).not.toHaveBeenCalled();
+
+    await h.engine.load(MP4_SOURCE);
+    expect(h.video.src).toBe(MP4_SOURCE.url);
+    expect(lastPhase(h.onPhase)).toBe("loading");
+  });
+
+  it("clear() ignores an in-flight hls.js import that resolves later", async () => {
+    let resolveImport!: (value: typeof Hls | null) => void;
+    const deferred = new Promise<typeof Hls | null>((resolve) => {
+      resolveImport = resolve;
+    });
+    const h = setup({ loadHls: () => deferred });
+
+    const pending = h.engine.load(HLS_SOURCE);
+    h.engine.clear();
+    resolveImport(HLS_CTOR);
+    await pending;
+
+    expect(FakeHls.instances).toHaveLength(0);
+    expect(lastPhase(h.onPhase)).toBe("idle");
+    expect(h.onError).not.toHaveBeenCalled();
+  });
 });

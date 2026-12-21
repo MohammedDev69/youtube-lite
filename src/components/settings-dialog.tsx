@@ -106,7 +106,8 @@ export function SettingsDialog({ open, onOpenChange, preferences, onPreferencesC
           )}
 
           <p className="mt-3 text-xs leading-relaxed text-muted-foreground">
-            Only links from these hosts are accepted. The list is controlled by the site operator.
+            Only direct media links from these hosts are accepted. YouTube links play in the embedded player and
+            don&apos;t need a host entry. The list is controlled by the site operator.
           </p>
         </section>
 

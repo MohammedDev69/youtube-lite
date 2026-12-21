@@ -20,7 +20,8 @@ export type MediaErrorCode =
   | "HLS_PLAYBACK_FAILED"
   | "DRM_UNSUPPORTED"
   | "PLAYBACK_TIMEOUT"
-  | "PLAYBACK_BLOCKED";
+  | "PLAYBACK_BLOCKED"
+  | "YOUTUBE_LINK_UNSUPPORTED";
 
 export interface ErrorCopy {
   title: string;
@@ -30,7 +31,7 @@ export interface ErrorCopy {
 export const ERROR_COPY: Record<MediaErrorCode, ErrorCopy> = {
   EMPTY_URL: {
     title: "Paste a video link first",
-    message: "Copy a direct MP4, WebM, or HLS (.m3u8) link and paste it above.",
+    message: "Copy a YouTube link or a direct MP4, WebM, or HLS (.m3u8) link and paste it above.",
   },
   INVALID_URL: {
     title: "That link doesn't look right",
@@ -47,11 +48,11 @@ export const ERROR_COPY: Record<MediaErrorCode, ErrorCopy> = {
   HOST_NOT_ALLOWED: {
     title: "This host isn't enabled",
     message:
-      "This player only accepts links from its configured media hosts. Try a link from an enabled host or ask the site operator to allow this domain.",
+      "YouTube links always work here. Other links must come from this site's configured media hosts — ask the site operator to allow this domain.",
   },
   UNSUPPORTED_FORMAT: {
     title: "This format isn't supported",
-    message: "Paste a direct MP4, WebM, or HLS (.m3u8) stream. Web pages and other file types can't be played.",
+    message: "Paste a YouTube link or a direct MP4, WebM, or HLS (.m3u8) stream. Web pages and other file types can't be played.",
   },
   INVALID_REQUEST: {
     title: "That request wasn't valid",
@@ -118,6 +119,11 @@ export const ERROR_COPY: Record<MediaErrorCode, ErrorCopy> = {
     title: "This video couldn't be loaded",
     message:
       "The link may have expired, the host may block playback on other sites (CORS or hotlink protection), or the browser may not support its codec.",
+  },
+  YOUTUBE_LINK_UNSUPPORTED: {
+    title: "That YouTube link isn't a video",
+    message:
+      "Paste a link to a single YouTube video, Shorts, or Live stream (for example youtube.com/watch?v=…). Playlists, channels, and home pages can't be played.",
   },
 };
 

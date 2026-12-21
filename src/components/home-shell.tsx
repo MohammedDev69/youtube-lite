@@ -27,6 +27,7 @@ import {
 } from "@/lib/preferences";
 import type { MediaSample } from "@/lib/samples";
 import { validateMediaUrl } from "@/lib/url-validation";
+import { parseYouTubeUrl, type YouTubeTarget } from "@/lib/youtube";
 
 interface HomeShellProps {
   allowedHosts: string[];
@@ -57,6 +58,7 @@ export function HomeShell({ allowedHosts, samples }: HomeShellProps) {
   const [isInspecting, setIsInspecting] = useState(false);
 
   const [media, setMedia] = useState<MediaMetadata | null>(null);
+  const [youtube, setYoutube] = useState<(YouTubeTarget & { url: string; nonce: number }) | null>(null);
   const [phase, setPhase] = useState<PlaybackPhase>("idle");
   const [playbackError, setPlaybackError] = useState<ErrorCopy | null>(null);
   const [levels, setLevels] = useState<QualityLevel[]>([]);
@@ -130,6 +132,36 @@ export function HomeShell({ allowedHosts, samples }: HomeShellProps) {
   async function submitUrl(rawUrl: string) {
     if (inspectingRef.current) return;
 
+    // YouTube links play through the official embedded player: no server fetch, no allowlist check.
+    const youtubeResult = parseYouTubeUrl(rawUrl);
+    if (youtubeResult.ok) {
+      const engine = engineRef.current;
+      if (!engine) {
+        setFormError(getErrorCopy("INTERNAL_ERROR"));
+        return;
+      }
+      engine.clear();
+      setDraftUrl(youtubeResult.canonicalUrl);
+      setFormError(null);
+      setPlaybackError(null);
+      setMedia(null);
+      setTimeInfo(EMPTY_INFO);
+      setLevels([]);
+      setQuality("auto");
+      setYoutube((previous) => ({
+        ...youtubeResult.target,
+        url: youtubeResult.canonicalUrl,
+        nonce: (previous?.nonce ?? 0) + 1,
+      }));
+      if (prefsRef.current.rememberLink) saveRememberedLink(youtubeResult.canonicalUrl);
+      scrollPlayerIntoView();
+      return;
+    }
+    if (youtubeResult.reason === "invalid-youtube") {
+      setFormError(getErrorCopy("YOUTUBE_LINK_UNSUPPORTED"));
+      return;
+    }
+
     const validation = validateMediaUrl(rawUrl, allowedHosts);
     if (!validation.ok) {
       setFormError(getErrorCopy(validation.code));
@@ -162,6 +194,7 @@ export function HomeShell({ allowedHosts, samples }: HomeShellProps) {
 
       const metadata = outcome.metadata;
       setDraftUrl(validation.canonicalUrl);
+      setYoutube(null);
       setPlaybackError(null);
       setTimeInfo(EMPTY_INFO);
       setLevels([]);
@@ -249,8 +282,12 @@ export function HomeShell({ allowedHosts, samples }: HomeShellProps) {
     if (!next.rememberLink) {
       saveRememberedLink("");
     } else if (!previous.rememberLink) {
+      const youtubeResult = parseYouTubeUrl(inputUrl);
       const validated = validateMediaUrl(inputUrl, allowedHosts);
-      const candidate = media?.requestedUrl ?? (validated.ok ? inputUrl.trim() : "");
+      const candidate =
+        media?.requestedUrl ??
+        youtube?.url ??
+        (youtubeResult.ok ? youtubeResult.canonicalUrl : validated.ok ? inputUrl.trim() : "");
       if (candidate) saveRememberedLink(candidate);
     }
   }
@@ -283,8 +320,8 @@ export function HomeShell({ allowedHosts, samples }: HomeShellProps) {
               <span className="block text-muted-foreground">Nothing else.</span>
             </h1>
             <p className="mt-5 max-w-[31rem] text-[15px] leading-relaxed text-muted-foreground sm:mt-6 sm:text-base">
-              Paste a direct MP4, WebM, or HLS link. It streams straight from the source to your browser &mdash; no
-              account, no upload, no middleman.
+              Paste a YouTube link, or a direct MP4, WebM, or HLS link. YouTube plays in its official embedded player;
+              direct files stream straight from the source to your browser &mdash; no account, no upload, no middleman.
             </p>
           </div>
 
@@ -305,6 +342,7 @@ export function HomeShell({ allowedHosts, samples }: HomeShellProps) {
           shellRef={playerRef}
           videoRef={videoRef}
           media={media}
+          youtube={youtube}
           phase={phase}
           error={playbackError}
           levels={levels}

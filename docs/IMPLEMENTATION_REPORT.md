@@ -4,7 +4,7 @@ Date: 2026-12-21
 
 ## 1. Summary
 
-YouTube Lite is implemented as a deployable Next.js 16 App Router application. Users can paste a direct HTTPS media URL, have it validated against a configurable allowlist and SSRF-safe metadata check, and play MP4, WebM, or HLS streams directly in the browser. There is no database, authentication, or media proxy.
+YouTube Lite is implemented as a deployable Next.js 16 App Router application. Users can paste a YouTube video link and play it on the page through YouTube's official embedded player (`youtube-nocookie.com`), or paste a direct HTTPS media URL, have it validated against a configurable allowlist and SSRF-safe metadata check, and play MP4, WebM, or HLS streams directly in the browser. There is no database, authentication, media proxy, or YouTube stream extraction.
 
 The experience is a dark charcoal, single-page "screening room" with a restrained violet accent, Manrope display/body type, JetBrains Mono metadata labels, a compact source-URL console, a responsive 16:9 player with native controls and a touch-sized custom toolbar, a four-cell media slate, and a footer with privacy, format, and copyright notices.
 
@@ -24,6 +24,16 @@ The experience is a dark charcoal, single-page "screening room" with a restraine
 - No autoplay on page load. A post-click `play()` is attempted; blocked autoplay is treated as `Ready`, not an error.
 - Media slate shows format, file size or "Adaptive playlist", actual current frame resolution, duration (or `Live`), playback status, and playback transport (`Progressive HTTP`, `HLS via hls.js`, `HLS via browser`).
 
+### YouTube playback
+
+- Accepts single-video links from `youtube.com/watch?v=`, `youtu.be/`, `/shorts/`, `/live/`, `/embed/`, `/v/`, `m.youtube.com`, `music.youtube.com`, and `youtube-nocookie.com/embed/`, with or without `https://`. Extra parameters (`list`, `si`, `feature`) are ignored; `t` / `start` (`90`, `90s`, `1m30s`, `1h2m3s`) becomes the embed start time.
+- The video ID must be exactly 11 characters of `[A-Za-z0-9_-]`. YouTube pages without a single video (playlists, channels, home, search) produce a specific `YOUTUBE_LINK_UNSUPPORTED` message in the URL console.
+- The link is parsed entirely in the browser (`src/lib/youtube.ts`); no request is sent to this site's server and `MEDIA_ALLOWED_HOSTS` is not involved.
+- Playback uses `https://www.youtube-nocookie.com/embed/<id>?autoplay=1&playsinline=1&rel=0[&start=N]` in a cross-origin `<iframe allowfullscreen>` mounted only after an explicit Play action. No YouTube JavaScript or API key is loaded by the app.
+- Switching from a direct video to YouTube calls the new `engine.clear()` method, which destroys any hls.js instance, pauses the native `<video>`, removes its `src`, clears timers, and resets the engine to idle. Switching back unmounts the iframe and loads the direct source as before.
+- The media slate shows `YouTube / Official embed`, `Auto / Chosen by YouTube`, `— / Shown in player`, and `Embedded / YouTube player`; speed, quality, and duration controls are disabled because YouTube's player owns them. Fullscreen still expands the whole player card (iframe + toolbar + slate).
+- Re-submitting the same link bumps a nonce key so the iframe reloads cleanly.
+
 ### Reliability and error handling
 
 - 30-second watchdog for load and rebuffer stalls; any timeout tears down the engine and shows a `Try again` overlay.
@@ -31,7 +41,7 @@ The experience is a dark charcoal, single-page "screening room" with a restraine
 - One automatic `recoverMediaError()` attempt for a first fatal hls.js media error; a second fatal media error fails cleanly.
 - Switching sources unbinds hls.js handlers (`off`), calls `destroy()`, pauses, removes `src`, calls `load()` on the old `<video>`, clears timers, and resets quality state.
 - Stale async hls.js imports are discarded if a newer load or destroy happened while the chunk was loading.
-- Complete error catalog: invalid/empty URL, protocol abuse, unsafe target, disallowed host, unsupported format, expired/private link (`401/403/410`), not found (`404`), upstream unavailable/timeout/unreachable, invalid request, rate limit, codec unsupported, CORS/stream blocked, network failure, HLS unsupported/failed, DRM protected, playback timeout, and opaque native source failure.
+- Complete error catalog: invalid/empty URL, protocol abuse, unsafe target, disallowed host, unsupported format, YouTube link that is not a single video, expired/private link (`401/403/410`), not found (`404`), upstream unavailable/timeout/unreachable, invalid request, rate limit, codec unsupported, CORS/stream blocked, network failure, HLS unsupported/failed, DRM protected, playback timeout, and opaque native source failure.
 - Form errors stay with the URL console and do not interrupt a video already playing. Playback errors are shown inside the player stage with a retry button.
 - Clipboard Paste button with graceful messages when the Clipboard API is unavailable or denied.
 
@@ -41,6 +51,8 @@ The experience is a dark charcoal, single-page "screening room" with a restraine
 - `POST /api/media/inspect` with JSON content type, 2 KB body cap, fixed-window rate limit, 8-second timeout, max 3 manually followed redirects, DNS resolution and public-IP checks on every hop, MIME allowlist, and no media bytes ever returned or proxied.
 - IPv4 and IPv6 special-range blocking, including IPv4-mapped IPv6, documentation ranges, CGNAT, link-local, loopback, private, multicast, Teredo, and 6to4.
 - Production security headers: CSP, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `Permissions-Policy`, `Cross-Origin-Opener-Policy`; `X-Powered-By` disabled.
+- Production CSP `frame-src` is limited to `https://www.youtube-nocookie.com` and `https://www.youtube.com`; the embed URL is built only from a pattern-validated 11-character video ID, and the iframe is never rendered on page load.
+- YouTube URLs are never fetched by the server, so they add no SSRF surface. `http://` YouTube links are accepted and upgraded to the HTTPS embed; other non-HTTPS input remains rejected.
 - `MEDIA_ALLOWED_HOSTS` read at request time; invalid entries ignored; empty value denies all; unset falls back to the two demo hosts.
 - Demo chips are filtered through the same allowlist and disappear when their hosts are removed.
 
@@ -51,7 +63,7 @@ The experience is a dark charcoal, single-page "screening room" with a restraine
   - **Remember my last link** (default off);
   - read-only **Enabled media hosts** list visible to the user.
 - Preferences persist in `localStorage` under two clearly named keys; corrupt/blocked storage is handled silently; turning off "Remember my last link" clears it.
-- No cookies, analytics, ads, trackers, service workers, or third-party scripts.
+- No cookies, analytics, ads, trackers, service workers, or third-party scripts of our own. The only third-party content is YouTube's official embed, loaded in an iframe only after the user presses Play on a YouTube link; it may set cookies and collect playback data under Google's policies. The footer discloses this.
 
 ### UI/UX
 
@@ -79,14 +91,16 @@ The experience is a dark charcoal, single-page "screening room" with a restraine
 | Radix Dialog + Switch only through shadcn-style source components | Accessible focus trapping/switch semantics with minimal surface area; no Select/Popover library, native `<select>` used in the toolbar. |
 | Unset vs empty `MEDIA_ALLOWED_HOSTS` | Unset gives working demo defaults; an explicit empty value lets operators deny all hosts. |
 | No PWA/service worker/offline cache | Avoids stale allowlists and unnecessary background work on low-end devices. |
+| Official YouTube embed instead of stream extraction | Playback stays inside the site with just a link, without violating YouTube's terms or shipping fragile signature/URL extraction. No API key, no server call, no YouTube script in the app bundle; the iframe is the only third-party frame allowed by CSP. |
 
 ### Request flow
 
+0. `HomeShell` tries `parseYouTubeUrl(input)` first. If it is a YouTube video link, the engine is cleared, the slate switches to YouTube mode, the canonical link is optionally remembered, and the official `youtube-nocookie.com` embed is rendered. If it is a YouTube page without a single video, `YOUTUBE_LINK_UNSUPPORTED` is shown. Otherwise the direct-media flow runs.
 1. `page.tsx` reads `getMediaPolicy()` and filters demo samples.
 2. `HomeShell` validates the input locally with shared `validateMediaUrl`.
 3. `requestMediaInspection()` calls `POST /api/media/inspect`.
 4. `inspectMediaUrl()` validates again, checks DNS, follows allowed redirects manually, makes a HEAD or ranged GET request, validates MIME, and returns metadata.
-5. `HomeShell` re-checks the final URL against the allowlist, updates the slate, and calls `engine.load()`.
+5. `HomeShell` re-checks the final URL against the allowlist, updates the slate, unmounts any YouTube iframe, and calls `engine.load()`.
 6. The engine picks progressive, native HLS, or hls.js and drives phase/quality/time/error callbacks.
 
 ## 4. Files created
@@ -113,11 +127,12 @@ No pre-existing project files were present (empty workspace apart from directory
 **Libraries**
 
 - `src/lib/allowed-hosts.ts`, `samples.ts`, `url-validation.ts`, `media-format.ts`, `media-errors.ts`, `client-api.ts`, `preferences.ts`, `utils.ts`
-- `src/lib/ssrf.ts`, `inspect.ts`, `rate-limit.ts`, `playback-engine.ts`
+- `src/lib/ssrf.ts`, `inspect.ts`, `rate-limit.ts`, `playback-engine.ts`, `youtube.ts`
 - `src/lib/api/inspect-handler.ts`
 
 **Tests**
 
+- `src/lib/youtube.test.ts`
 - `src/lib/url-validation.test.ts`
 - `src/lib/allowed-hosts.test.ts`
 - `src/lib/media-format.test.ts`
@@ -136,7 +151,7 @@ All commands were run from the project root on Windows with Node 24.18.0 and npm
 | --- | --- | --- |
 | Lint | `npm run lint` | **Pass** — 0 errors, 0 warnings (ESLint 10.17.0, `eslint-config-next` 16.5.3) |
 | Typecheck | `npm run typecheck` | **Pass** — `tsc --noEmit` |
-| Unit tests | `npm test` | **Pass** — 9 files, **135 tests**, 0 failed (Vitest 5.1.2) |
+| Unit tests | `npm test` | **Pass** — 10 files, **187 tests**, 0 failed (Vitest 5.1.2) |
 | Production build | `npm run build` | **Pass** — Next.js 16.5.3 (Turbopack), compiled and typechecked; routes: `ƒ /`, `ƒ /api/media/inspect`, `○ /_not-found`, `○ /icon.svg` |
 | Combined gate | `npm run check` | **Pass** — exit 0 (lint → typecheck → tests → build) |
 
@@ -144,6 +159,7 @@ All commands were run from the project root on Windows with Node 24.18.0 and npm
 
 | Area | Tests | What is covered |
 | --- | --- | --- |
+| YouTube links | 50 | watch / youtu.be / Shorts / Live / embed / v links, extra params, mobile + music + nocookie hosts, scheme-less input, `t`/`start` timestamps (`90`, `90s`, `1m30s`, `1h2m3s`), canonical URL, rejected playlist/channel/home/short-ID/credential/port/ftp links, non-YouTube input left to the direct validator, embed URL building |
 | URL validation and allowlists | 13 | Supported schemes/extensions, ports, credentials, IP literals, local suffixes, wildcards, suffix lookalikes, malformed input, size limits, dangerous protocols, allowlist-before-format ordering |
 | Env allowlist + samples | 6 | Unset vs empty env, normalization/deduplication, invalid entries, 100-host cap, sample filtering |
 | SSRF classification | 7 | Public/private IPv4, CGNAT, loopback, metadata/link-local, documentation, multicast/reserved, IPv6 special ranges, IPv4-mapped IPv6, DNS answer mixing, DNS failure |
@@ -151,7 +167,7 @@ All commands were run from the project root on Windows with Node 24.18.0 and npm
 | Server metadata inspection | 30 | MP4/WebM/HLS metadata, HEAD fallback with a one-byte ranged GET and body cancellation, MIME rejection, 401/403/410/404/429/5xx mapping, timeout abort, host allowlist before DNS, private DNS blocking, redirect allow/deny/downgrade/limit/location-missing cases, extensionless CDN URLs |
 | Inspect handler API | 18 | 405/415/413/400/200/403/410/502/504/500 mapping, actual vs declared body size, malformed JSON, rate limit headers, per-client buckets, window recovery, no internal leak in errors |
 | Rate limiter | 5 | Allow/deny boundary, reset, independent buckets, Retry-After rounding, memory cap pruning |
-| Playback engine | 41 | Quality label building, progressive init/events, codec preflight, blocked autoplay handling, native error mapping, ignore aborted, native HLS vs hls.js fallback, config, quality switching validation, data-saver live/next-load, unsupported/import failures, late import races, fatal HLS error table, offline vs CORS, one-time media recovery, cleanup/listener counts, destroy, timeouts, paused-seek waiting guard, source switching, stale events |
+| Playback engine | 43 | Quality label building, progressive init/events, codec preflight, blocked autoplay handling, native error mapping, ignore aborted, native HLS vs hls.js fallback, config, quality switching validation, data-saver live/next-load, unsupported/import failures, late import races, fatal HLS error table, offline vs CORS, one-time media recovery, cleanup/listener counts, destroy, `clear()` (stops source, returns to idle, ignores stale events and late imports, engine stays usable), timeouts, paused-seek waiting guard, source switching, stale events |
 | Preferences | 5 | Defaults, round-trip, corrupt/partial data, remembered link lifecycle, blocked storage |
 
 ### Browser verification
@@ -176,7 +192,10 @@ Tooling: `playwright-core` (installed temporarily with `--no-save --no-package-l
 | Tablet 1024×768 | Two-column hero/console, no overflow, MP4 plays; slate and footer reachable by vertical scroll | Pass |
 | Tablet portrait 800×1280 | Stacked layout, console capped at 576 px, hero 752 px, no overflow | Pass |
 | In-app Chromium 152 | Manual MP4 and native HLS playback via the real browser UI; no console errors | Pass |
-| Lighthouse (in-app browser, final prod build) | Accessibility **100**, Best Practices **100**, SEO **100**, 0 failures. An earlier run scored Accessibility 96 due to low-contrast muted text at partial opacity; secondary text was moved to full muted-foreground tokens, after which all three categories scored 100. | Pass |
+| YouTube watch link (in-app Chromium 152, final prod build) | Submitted `https://www.youtube.com/watch?v=aqz-KE-bpKQ&t=30s` → iframe `src="https://www.youtube-nocookie.com/embed/aqz-KE-bpKQ?autoplay=1&playsinline=1&rel=0&start=30"`, slate `YouTube / Official embed · Auto / Chosen by YouTube · — / Shown in player · Embedded / YouTube player`, speed/quality disabled, fullscreen enabled; network log showed the frame at `www.youtube-nocookie.com` plus **10 `videoplayback` responses (HTTP 200) from `*.googlevideo.com`** and YouTube playback/watchtime beacons, confirming the video actually streamed inside the page; no console errors | Pass |
+| YouTube → direct MP4 → YouTube switching (final prod build) | YouTube → MP4 sample: iframe removed, MP4 played (`960 × 540`, `Playing | Progressive HTTP`). MP4 → `youtu.be/aqz-KE-bpKQ` (scheme-less): iframe mounted, native `<video>` paused with `src` attribute removed, `controls=false`, input normalized to `https://www.youtube.com/watch?v=aqz-KE-bpKQ` | Pass |
+| Invalid YouTube link (final prod build) | `https://www.youtube.com/playlist?list=…` → "That YouTube link isn't a video…" shown in the URL console while the playing iframe stayed mounted | Pass |
+| Lighthouse (in-app browser, final prod build after YouTube support) | Accessibility **100**, Best Practices **100**, SEO **100**, 0 failures. An earlier run scored Accessibility 96 due to low-contrast muted text at partial opacity; secondary text was moved to full muted-foreground tokens, after which all three categories scored 100. | Pass |
 
 ### API smoke checks (final production server)
 
@@ -188,19 +207,22 @@ Tooling: `playwright-core` (installed temporarily with `--no-save --no-package-l
 - Missing media on an allowed host → `404 MEDIA_NOT_FOUND`.
 - Malformed JSON → `400 INVALID_REQUEST`; wrong content type → `415`; oversized body → `413`.
 - 31 requests from the same forwarded-IP bucket: first 30 processed, 31st → `429`.
-- Page headers confirmed: CSP, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `Permissions-Policy`, `Cross-Origin-Opener-Policy`; no `X-Powered-By`.
+- Page headers confirmed: CSP (including `frame-src https://www.youtube-nocookie.com https://www.youtube.com`), `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `Permissions-Policy`, `Cross-Origin-Opener-Policy`; no `X-Powered-By`.
 
 ### Bundle observation
 
-Initial page load (Playwright response bodies, decoded bytes, before HTTP compression): 7 JS chunks totaling **~593 KB**, fonts **~65 KB**, CSS **~37 KB** (~695 KB total). The hls.js fallback chunk is **~582 KB decoded** and loaded only when HLS fallback is needed. Hosting platforms normally serve these with Brotli/gzip. This is a Next.js/React baseline plus the small app surface; there is no animation, chart, state, or UI-kit library.
+Initial page load (Playwright response bodies, decoded bytes, before HTTP compression): 7 JS chunks totaling **~593 KB**, fonts **~65 KB**, CSS **~37 KB** (~695 KB total). The hls.js fallback chunk is **~582 KB decoded** and loaded only when HLS fallback is needed. YouTube support adds only the small `youtube.ts` parser to the app bundle; YouTube's player assets load from `youtube-nocookie.com` only after a YouTube link is played. Hosting platforms normally serve these with Brotli/gzip. This is a Next.js/React baseline plus the small app surface; there is no animation, chart, state, or UI-kit library.
 
 ## 6. Known limitations
 
+- YouTube links play only through YouTube's official embedded player; the app does not extract stream URLs, decipher signatures, or download YouTube videos. Videos whose owner disabled embedding, or that are age-restricted, region-blocked, private, or removed, show YouTube's own "unavailable" message inside the iframe; the app does not load YouTube's external IFrame API, so it cannot detect or override those cases.
+- For YouTube links, speed, quality, and duration are controlled by YouTube's player (the app's controls are disabled). YouTube may show ads, suggestions, or its own branding, and the embed may set cookies or collect playback data under Google's policies; the footer discloses this.
+- The YouTube embed is iframe-based, so features that depend on reading playback state from the native `<video>` element (frame resolution, buffering phase, playback errors) are intentionally not shown for YouTube links.
 - HLS quality selection is available only when hls.js is active. Native HLS (Safari and newer Chromium builds reporting native support) stays on browser-managed `Auto`; the selector is disabled and labeled truthfully.
 - DRM/encrypted HLS is not supported (`DRM_UNSUPPORTED`).
 - Progressive and native HLS failures are opaque in browsers; when the cause cannot be identified, the app shows a combined expired/blocked/codec message rather than guessing.
 - No custom subtitle/audio-track menu; native controls and hls.js defaults apply.
-- Firefox, Safari/iOS, and physical Android tablets were not run in this pass. The behavior is designed for them, and the browser support document states what is verified vs expected. Very old Chromium below the Next.js 16 baseline is not supported.
+- Firefox, Safari/iOS, and physical Android tablets were not run in this pass. The behavior is designed for them, and the browser support document states what is verified vs expected. Very old Chromium below the Next.js 16 baseline is not supported. The YouTube embed was verified in desktop Chromium 152 only.
 - The inspect rate limiter is per process and the client key relies on forwarded headers; add edge/WAF rate limiting for public multi-instance deployments.
 - DNS rebinding TOCTOU is a residual SSRF risk inherent to resolving and then calling `fetch`; only allowlist domains you trust and add egress restrictions in high-assurance environments.
 - CSP uses `'unsafe-inline'` for scripts/styles due to Next.js/React inline output; a nonce-based CSP is a future hardening option.

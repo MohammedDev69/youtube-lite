@@ -8,6 +8,7 @@ import type { ErrorCopy } from "@/lib/media-errors";
 import type { MediaMetadata } from "@/lib/inspect";
 import type { PlaybackMode, PlaybackPhase, QualityLevel, QualitySelection, TimeInfo } from "@/lib/playback-engine";
 import { cn } from "@/lib/utils";
+import { buildYouTubeEmbedUrl, type YouTubeTarget } from "@/lib/youtube";
 
 export const PLAYBACK_SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2] as const;
 
@@ -15,6 +16,7 @@ interface PlayerPanelProps {
   shellRef: RefObject<HTMLDivElement | null>;
   videoRef: RefObject<HTMLVideoElement | null>;
   media: MediaMetadata | null;
+  youtube: (YouTubeTarget & { nonce: number }) | null;
   phase: PlaybackPhase;
   error: ErrorCopy | null;
   levels: readonly QualityLevel[];
@@ -114,6 +116,7 @@ export function PlayerPanel({
   shellRef,
   videoRef,
   media,
+  youtube,
   phase,
   error,
   levels,
@@ -161,9 +164,10 @@ export function PlayerPanel({
   const sortedLevels = [...levels].sort(
     (a, b) => (b.height ?? 0) - (a.height ?? 0) || (b.bitrate ?? 0) - (a.bitrate ?? 0),
   );
-  const showEmpty = media === null && error === null;
-  const showLoading = media !== null && error === null && phase === "loading";
-  const showBuffering = media !== null && error === null && phase === "buffering";
+  const isYouTube = youtube !== null;
+  const showEmpty = !isYouTube && media === null && error === null;
+  const showLoading = !isYouTube && media !== null && error === null && phase === "loading";
+  const showBuffering = !isYouTube && media !== null && error === null && phase === "buffering";
 
   const formatValue = media ? FORMAT_LABEL[media.format] : "—";
   const formatSub = !media
@@ -197,21 +201,37 @@ export function PlayerPanel({
   const status = STATUS_META[phase] ?? STATUS_META.idle;
   const qualitySelectDisabled = !media || sortedLevels.length === 0;
 
-  const cells: Array<{ label: string; value: ReactNode; sub: string }> = [
-    { label: "Format", value: formatValue, sub: formatSub },
-    { label: "Resolution", value: resolution ?? "—", sub: resolutionSub },
-    { label: "Duration", value: durationValue, sub: durationSub },
-    {
-      label: "Playback",
-      value: (
-        <span className="inline-flex items-center gap-2">
-          <span className={cn("size-1.5 shrink-0 rounded-full", status.dot)} aria-hidden="true" />
-          {status.label}
-        </span>
-      ),
-      sub: statusDetail(phase, mode),
-    },
-  ];
+  const cells: Array<{ label: string; value: ReactNode; sub: string }> = isYouTube
+    ? [
+        { label: "Format", value: "YouTube", sub: "Official embed" },
+        { label: "Resolution", value: "Auto", sub: "Chosen by YouTube" },
+        { label: "Duration", value: "—", sub: "Shown in player" },
+        {
+          label: "Playback",
+          value: (
+            <span className="inline-flex items-center gap-2">
+              <span className="size-1.5 shrink-0 rounded-full bg-primary" aria-hidden="true" />
+              Embedded
+            </span>
+          ),
+          sub: "YouTube player",
+        },
+      ]
+    : [
+        { label: "Format", value: formatValue, sub: formatSub },
+        { label: "Resolution", value: resolution ?? "—", sub: resolutionSub },
+        { label: "Duration", value: durationValue, sub: durationSub },
+        {
+          label: "Playback",
+          value: (
+            <span className="inline-flex items-center gap-2">
+              <span className={cn("size-1.5 shrink-0 rounded-full", status.dot)} aria-hidden="true" />
+              {status.label}
+            </span>
+          ),
+          sub: statusDetail(phase, mode),
+        },
+      ];
 
   return (
     <section
@@ -223,11 +243,23 @@ export function PlayerPanel({
         <video
           ref={videoRef}
           className="absolute inset-0 h-full w-full bg-black object-contain"
-          controls={media !== null && error === null}
+          controls={!isYouTube && media !== null && error === null}
           playsInline
           preload="metadata"
           aria-label={media ? "Video playback" : "Video player"}
         />
+
+        {youtube && (
+          <iframe
+            key={youtube.nonce}
+            src={buildYouTubeEmbedUrl(youtube.videoId, youtube.startSeconds)}
+            title="YouTube video player"
+            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+            referrerPolicy="strict-origin-when-cross-origin"
+            allowFullScreen
+            className="absolute inset-0 z-10 h-full w-full border-0 bg-black"
+          />
+        )}
 
         {showEmpty && (
           <div className="absolute inset-0 flex flex-col items-center justify-center px-6 text-center">
@@ -239,7 +271,7 @@ export function PlayerPanel({
               Nothing playing yet
             </p>
             <p className="mt-1 max-w-xs text-xs leading-relaxed text-muted-foreground sm:text-sm">
-              Paste a direct video link above and press Play.
+              Paste a YouTube or direct video link above and press Play.
             </p>
             <span className="absolute bottom-3 right-4 font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground/45">
               16:9
@@ -335,7 +367,7 @@ export function PlayerPanel({
           variant="ghost"
           size="sm"
           onClick={toggleFullscreen}
-          disabled={!media || error !== null}
+          disabled={(!media && !isYouTube) || error !== null}
           aria-label={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
           title={isFullscreen ? "Exit fullscreen" : "Fullscreen"}
           className="ml-auto h-11 shrink-0 rounded-xl border border-border bg-white/[0.025] px-3 text-xs font-medium text-muted-foreground hover:border-border-strong hover:bg-white/[0.05] hover:text-foreground"

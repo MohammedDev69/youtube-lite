@@ -60,7 +60,7 @@ export function UrlConsole({
             type="url"
             value={inputUrl}
             onChange={(event) => onInputChange(event.target.value)}
-            placeholder="https://example.com/video.mp4"
+            placeholder="https://www.youtube.com/watch?v=…"
             aria-invalid={error ? true : undefined}
             aria-describedby={error ? "url-error" : "url-hint"}
             autoComplete="off"
@@ -110,7 +110,8 @@ export function UrlConsole({
             </p>
           ) : (
             <p id="url-hint" className="text-xs leading-snug text-muted-foreground">
-              Direct links only. The host must be on this site&apos;s media allowlist.
+              YouTube links play in the embedded player. Direct MP4, WebM, or HLS links must be on this site&apos;s
+              allowlist.
             </p>
           )}
         </div>

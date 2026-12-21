@@ -18,7 +18,24 @@ Parameters such as `; codecs="avc1..."` and character sets are stripped and the 
 - DASH/MPD, Smooth Streaming, RTMP, and other non-HTTP streaming protocols.
 - DRM / EME-protected streams. A `keySystemError` from hls.js produces the clear message **"This stream is protected"** and playback stops. No DRM circumvention is implemented.
 - Servers that return `application/octet-stream`, no `Content-Type`, `text/html`, or other unrecognized MIME types. This is intentional: media MIME validation is part of the security boundary.
-- YouTube page URLs and extracted streams. Only direct media URLs (or HLS playlists) are accepted.
+- Extracted YouTube stream URLs and YouTube pages other than a single video (playlists, channels, home, search). YouTube video links are supported only through YouTube's official embedded player, described below.
+
+### YouTube links (official embed)
+
+| Link shape | Example | Notes |
+| --- | --- | --- |
+| Watch | `https://www.youtube.com/watch?v=ID` | Extra parameters (`list`, `index`, `si`) are ignored; `t` / `start` becomes the embed start time. |
+| Short link | `https://youtu.be/ID` | `t=90` or `t=1m30s` supported. |
+| Shorts / Live | `https://www.youtube.com/shorts/ID`, `/live/ID` | Same video ID rules. |
+| Embed | `https://www.youtube.com/embed/ID`, `https://www.youtube-nocookie.com/embed/ID` | Also `/v/ID`. |
+| Scheme-less | `youtu.be/ID`, `www.youtube.com/watch?v=ID` | `https://` is assumed. An `http://` YouTube link is upgraded to the HTTPS embed. |
+
+- The video ID must be exactly 11 characters of `[A-Za-z0-9_-]`; anything else (playlists, channels, home page) shows **"That YouTube link isn't a video"**.
+- Playback uses `https://www.youtube-nocookie.com/embed/<id>?autoplay=1&playsinline=1&rel=0[&start=N]` in an `<iframe>` with `allowfullscreen`. No API key, no server call, and no YouTube JavaScript is loaded by the app itself.
+- The iframe is mounted only after the user presses Play (or a sample/Enter), never on page load.
+- Availability follows YouTube's embed rules: videos whose owner disabled embedding, age-restricted, region-blocked, private, or removed videos show YouTube's own "unavailable" message inside the iframe. The app cannot detect or override this without loading YouTube's external IFrame API, which it intentionally does not do.
+- The custom speed/quality/duration controls are disabled for YouTube links because YouTube's player owns them; fullscreen still expands the whole player card (iframe + toolbar + slate).
+- Production CSP allows frames only from `https://www.youtube-nocookie.com` and `https://www.youtube.com`.
 
 ### URL/extension rules
 
@@ -145,6 +162,7 @@ Verification was performed against the production build (`npm run build && npm s
 | Chrome 159 mobile emulation (390×844, DPR 2, touch) | Idle and MP4 playback. Error overlay fit at 390×844. | **Pass** — no horizontal overflow; error overlay and Try again button fit inside the 16:9 stage. |
 | Chrome 159 tablet viewports (1024×768 and 800×1280) | Idle, MP4 playback, overflow checks | **Pass** — no horizontal overflow; two-column layout at 1024, stacked layout at 800. |
 | Chromium 152 (OpenCode in-app browser, Windows) | Manual MP4 and native HLS playback through the UI | **Pass** — MP4 and native HLS played; status showed `HLS via browser` and the hls.js chunk was not requested. |
+| Chromium 152 (OpenCode in-app browser, Windows) | YouTube embed on the final production build | **Pass** — a watch link with `t=30s` mounted `youtube-nocookie.com/embed/…&start=30`; network log showed `videoplayback` responses (HTTP 200) from `*.googlevideo.com` and YouTube playback beacons, so the video streamed inside the page. Switching YouTube → MP4 → YouTube cleaned up the native video and iframe correctly; a playlist link showed the "not a video" error without interrupting playback; no console errors. |
 | Firefox (current) | Not run in this verification pass | Expected: MP4/WebM according to system codecs; HLS via hls.js (MSE). |
 | Safari / iOS Safari (current) | Not run in this verification pass | Expected: native HLS; MP4 (H.264/AAC) native; WebM depends on OS/browser version; older iOS uses `video.webkitEnterFullscreen()` fallback because element fullscreen is unavailable. |
 | Android tablets (physical devices) | Not run in this verification pass | Emulated touch viewports pass. Verify on your specific Android/WebView versions; hls.js fallback requires MSE. |
@@ -161,6 +179,8 @@ Verification was performed against the production build (`npm run build && npm s
 
 - No DASH, MSS, or DRM.
 - No custom subtitle/audio-track menu and no download button.
+- YouTube playback depends on YouTube's embed: videos that disallow embedding or are age-restricted, region-blocked, private, or removed show YouTube's own unavailable message inside the iframe. Ads, suggestions, quality, captions, and cookies are controlled by YouTube's player, not by this app; the app's speed/quality/duration controls are disabled for YouTube links.
+- No YouTube stream extraction or direct-file conversion is performed; the app only embeds YouTube's official player.
 - Native HLS quality cannot be selected from the page.
 - A progressive or native HLS failure cannot always be attributed to one exact cause because browsers hide the details; hls.js failures are classified more precisely.
 - HLS quality labels reflect the manifest's declared heights. If a manifest omits `RESOLUTION`, the UI shows bitrate or a level number instead of guessing a resolution.

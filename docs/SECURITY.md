@@ -9,13 +9,14 @@ YouTube Lite has no database, no authentication, no user accounts, and no media 
 1. The public page and its static assets.
 2. One JSON endpoint, `POST /api/media/inspect`, which validates a URL and returns metadata.
 3. The user's browser, which streams media directly from the chosen media host.
+4. YouTube's official embedded player (`https://www.youtube-nocookie.com/embed/<id>`), framed only after the user submits a YouTube video link. YouTube links are parsed in the browser and are never sent to this site's server.
 
 Two principles drive the design:
 
 - **The server never fetches arbitrary user URLs.** It only sends `HEAD` (or a one-byte ranged `GET`) to hosts on an operator-controlled allowlist whose DNS answers are public.
 - **The server never proxies media.** No request or response body from a media host is ever streamed back to the client. The endpoint returns a small, fixed-shape JSON object.
 
-Out of scope by policy: stream extraction, signature deciphering, DRM circumvention, traffic proxying or disguising, and automated downloading.
+Out of scope by policy: stream extraction, signature deciphering, DRM circumvention, traffic proxying or disguising, and automated downloading. YouTube links are supported only through YouTube's own embedded player; no YouTube stream URLs are extracted or proxied.
 
 ## 2. Threat model and implemented controls
 
@@ -34,7 +35,8 @@ Out of scope by policy: stream extraction, signature deciphering, DRM circumvent
 | Referrer leakage | `Referrer-Policy: strict-origin-when-cross-origin` | `next.config.ts` |
 | Unwanted device permissions | `Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=()` | `next.config.ts` |
 | Cross-window attacks | `Cross-Origin-Opener-Policy: same-origin` | `next.config.ts` |
-| Script injection / data exfiltration via injected scripts | Production CSP restricts scripts/styles/images/fonts/media/connections/workers; see the CSP note below | `next.config.ts` |
+| Script injection / data exfiltration via injected scripts | Production CSP restricts scripts/styles/images/fonts/media/connections/frames/workers; see the CSP note below | `next.config.ts` |
+| Third-party frame abuse | Only YouTube's embed origins are allowed in `frame-src`; the iframe URL is built from an 11-character video ID matched against a strict pattern, never from raw input; the frame is mounted only on an explicit user Play action | `next.config.ts`, `src/lib/youtube.ts`, `src/components/player-panel.tsx` |
 | Error-message information leaks | API errors return only a code and generic user-facing message. Internal exception details, IP addresses, and upstream URLs (other than the validated final media URL) are not returned | `src/lib/media-errors.ts`, `src/lib/api/inspect-handler.ts` |
 | Secret exposure | No server secrets are needed or read beyond the public allowlist and rate-limit settings. There are no analytics keys, tokens, or `.env` files in the repository | `.gitignore`, `.env.example` |
 | Resource leaks on the client | hls.js instances are unbound and destroyed on switch/unmount; all engine-owned `<video>` listeners and timers are removed | `src/lib/playback-engine.ts` |
@@ -126,7 +128,7 @@ The limiter is an in-memory `Map` with a hard cap on tracked buckets so an attac
   - `youtube-lite:preferences:v1` — boolean preferences;
   - `youtube-lite:last-link:v1` — present only when the user enables "Remember my last link"; cleared when disabled.
   - Corrupt JSON or blocked storage never throws into the UI.
-- **No analytics, ads, trackers, service workers, or third-party scripts.** Fonts are self-hosted by `next/font`.
+- **No analytics, ads, trackers, service workers, or third-party scripts of our own.** Fonts are self-hosted by `next/font`. The only third-party content is YouTube's official embed, loaded in a cross-origin iframe only after the user presses Play on a YouTube link; it may set cookies and collect playback data under Google's policies.
 - **No autoplay on page load.** Playback only starts after an explicit user action (Play button, sample chip, native play, or Try again). If the browser blocks programmatic `play()` after the async metadata check, the engine treats it as "Ready" rather than an error, and native controls remain available.
 
 #### Content Security Policy
@@ -141,6 +143,7 @@ img-src 'self' data: blob:;
 font-src 'self' data:;
 media-src 'self' https: blob:;
 connect-src 'self' https:;
+frame-src https://www.youtube-nocookie.com https://www.youtube.com;
 worker-src 'self' blob:;
 frame-ancestors 'none';
 base-uri 'self';
@@ -153,6 +156,7 @@ Notes:
 
 - `'unsafe-inline'` is required by Next.js App Router inline hydration scripts and inline style attributes produced by React/Radix. This CSP still blocks third-party script origins, framing, plugins, base-tag hijacking, and form exfiltration. A nonce-based CSP would require middleware and dynamic rendering of every response; it is a reasonable future hardening step.
 - `media-src https:` and `connect-src https:` are broad because any allowlisted media host may be chosen at runtime. The allowlist is enforced by the app and the inspect API; the CSP is not the domain allowlist. `blob:` is needed for hls.js MediaSource and worker usage.
+- `frame-src` allows only YouTube's privacy-enhanced embed host (`www.youtube-nocookie.com`) and `www.youtube.com`. Everything else remains blocked from framing, and the page itself still cannot be framed by others (`frame-ancestors 'none'`, `X-Frame-Options: DENY`).
 - Development builds do not send CSP because HMR/eval would be blocked.
 - `Strict-Transport-Security` is intentionally left to the hosting provider or reverse proxy (it is not sent on localhost during production-mode testing). Enable HSTS at your TLS terminator.
 
@@ -162,6 +166,7 @@ Notes:
 2. On Play, the browser sends the URL to the same-origin inspect endpoint. The server contacts the media host with a `HEAD` (or ranged `GET`) request and sees general request metadata. Standard server/host access logs may record IP addresses and timestamps; that is a deployment choice.
 3. Playback requests go **directly from the browser to the media host**. The media host can see the user's IP address, user agent, and any tokens in the URL, exactly as if the user opened the media URL directly.
 4. The inspect endpoint never sees or relays media bytes. No media is stored, transcoded, or cached by YouTube Lite.
+5. For a **YouTube link**, no request is made to this site's server at all: the browser parses the video ID locally and loads YouTube's embedded player from `www.youtube-nocookie.com` inside the player. From that point Google/YouTube can see the user's IP address and set cookies or collect playback data under its own policies; the app does not control or receive that data.
 
 If you deploy this publicly, update the footer or add a privacy notice that matches your own logging and hosting practices.
 
@@ -190,6 +195,7 @@ If you deploy this publicly, update the footer or add a privacy notice that matc
 | Opaque native media errors | For progressive/native HLS playback, browsers do not expose whether a failure was CORS, hotlink protection, expiry, or a codec issue. | The UI gives an honest combined message; HLS.js failures are classified more precisely (HTTP status, codec, DRM, CORS/network). |
 | HLS with CORS | hls.js needs CORS on the manifest, variant playlists, and segments. Native HLS does not. | Choose CORS-enabled hosts; failures show `CORS_RESTRICTED` when hls.js reports status 0. |
 | DRM / encrypted streams | EME key-system errors are reported as `DRM_UNSUPPORTED`. No DRM is circumvented. | Use clear, unencrypted streams that you are authorized to distribute. |
+| YouTube embed is third-party content | Playback, ads, cookies, quality, and availability (embedding disabled, age/region restrictions, private/removed videos) are controlled by YouTube, not by this app. | Disclose the embed in your privacy notice (the default footer does); do not claim the site sets no third-party cookies when YouTube playback is used. |
 | Very old browsers | Next.js 16 targets modern evergreen engines; features degrade on older Chromium. | See the browser support document; test on the fleet you care about. |
 | Public endpoint abuse | Anyone can call the inspect endpoint for allowlisted hosts (bounded by rate limit and 8 s timeout). | Front with a WAF/CDN rate limit and monitor traffic. |
 
