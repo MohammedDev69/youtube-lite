@@ -129,6 +129,7 @@ The limiter is an in-memory `Map` with a hard cap on tracked buckets so an attac
   - `youtube-lite:last-link:v1` — present only when the user enables "Remember my last link"; cleared when disabled.
   - Corrupt JSON or blocked storage never throws into the UI.
 - **No analytics, ads, trackers, service workers, or third-party scripts of our own.** Fonts are self-hosted by `next/font`. The only third-party content is YouTube's official embed, loaded in a cross-origin iframe only after the user presses Play on a YouTube link; it may set cookies and collect playback data under Google's policies.
+- **YouTube metadata (oEmbed)**: after a valid 11-character video ID is parsed, the browser may request `https://www.youtube.com/oembed?url=…&format=json` directly (not through this site's server) to display the video title and channel. The response is parsed as JSON; only `title` (capped at 200 chars) and `author_name` (capped at 100 chars) are kept and rendered as React text nodes. A failure, timeout, or missing title never blocks playback. An in-flight request is aborted when the user loads another source or leaves the page.
 - **No autoplay on page load.** Playback only starts after an explicit user action (Play button, sample chip, native play, or Try again). If the browser blocks programmatic `play()` after the async metadata check, the engine treats it as "Ready" rather than an error, and native controls remain available.
 
 #### Content Security Policy
@@ -166,7 +167,7 @@ Notes:
 2. On Play, the browser sends the URL to the same-origin inspect endpoint. The server contacts the media host with a `HEAD` (or ranged `GET`) request and sees general request metadata. Standard server/host access logs may record IP addresses and timestamps; that is a deployment choice.
 3. Playback requests go **directly from the browser to the media host**. The media host can see the user's IP address, user agent, and any tokens in the URL, exactly as if the user opened the media URL directly.
 4. The inspect endpoint never sees or relays media bytes. No media is stored, transcoded, or cached by YouTube Lite.
-5. For a **YouTube link**, no request is made to this site's server at all: the browser parses the video ID locally and loads YouTube's embedded player from `www.youtube-nocookie.com` inside the player. From that point Google/YouTube can see the user's IP address and set cookies or collect playback data under its own policies; the app does not control or receive that data.
+5. For a **YouTube link**, no request is made to this site's server at all: the browser parses the video ID locally, loads YouTube's embedded player from `www.youtube-nocookie.com` inside the player, and separately contacts `www.youtube.com/oembed` for the title/channel. From that point Google/YouTube can see the user's IP address and set cookies or collect playback data under its own policies; the app does not control or receive that data.
 
 If you deploy this publicly, update the footer or add a privacy notice that matches your own logging and hosting practices.
 

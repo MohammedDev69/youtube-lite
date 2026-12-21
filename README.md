@@ -8,7 +8,8 @@ Built for phones and low-power tablets: native HTML5 controls for direct media, 
 
 ## Features
 
-- **YouTube links on the page** — paste a `youtube.com/watch`, `youtu.be`, Shorts, Live, or embed link (with or without `https://`) and it plays in YouTube's official privacy-enhanced embed (`youtube-nocookie.com`) inside the player. No extraction, no download, no redirect to YouTube; the link is parsed locally and never sent to this site's server.
+- **YouTube links on the page** — paste a `youtube.com/watch`, `youtu.be`, Shorts, Live, or embed link (with or without `https://`) and it plays in YouTube's official privacy-enhanced embed (`youtube-nocookie.com`) inside the player. No extraction, no download, no redirect to YouTube; the link is parsed locally and never sent to this site's server. The video's official oEmbed title and channel name are shown under the player when YouTube provides them.
+- **Explicit source detection** — the URL console labels what it recognized before you press Play: `YouTube video`, `Direct MP4`, `Direct WebM`, `HLS playlist`, `Direct media link`, `Host not allowed`, `Not a YouTube video`, or `Unsupported link`.
 - **Direct URL playback** — paste a direct link or pick one of the enabled demo streams.
 - **Progressive MP4 and WebM** through the browser's native `<video>` element. The app server never downloads or buffers media; byte-range seeking works whenever the media host supports `Range`.
 - **HLS with automatic fallback** — native HLS when the browser reports support, otherwise `hls.js` (dynamically imported as a separate chunk).
@@ -71,8 +72,10 @@ Only `https://` URLs on the default port 443 from public domains can pass. `MEDI
 
 ```text
 Browser (HomeShell)
-  0. parseYouTubeUrl(input)                        pure check; if it is a YouTube video link,
-                                                   render the official youtube-nocookie.com embed (no server call)
+  0. classifyMediaInput(input, allowedHosts)       pure classification: YouTube video / direct MP4 / WebM /
+                                                   HLS / unsupported; YouTube links render the official
+                                                   youtube-nocookie.com embed and fetch title via oEmbed
+                                                   from the browser (no server call)
   1. validateMediaUrl(input, allowedHosts)         shared pure check, no network
   2. POST /api/media/inspect { url }               same-origin, JSON, <= 2 KB
        └─ server re-validates allowlist + protocol + port + credentials
@@ -132,7 +135,7 @@ Failure (`{ "ok": false, "error": { "code, message } }`) with codes such as `INV
 | `npm start` | Serve the production build |
 | `npm run lint` | ESLint 10 with `eslint-config-next` |
 | `npm run typecheck` | `tsc --noEmit` |
-| `npm test` | Vitest run (187 tests, 10 files) |
+| `npm test` | Vitest run (215 tests, 12 files) |
 | `npm run test:watch` | Vitest watch mode |
 | `npm run check` | lint → typecheck → unit tests → production build |
 
@@ -175,8 +178,10 @@ Failure (`{ "ok": false, "error": { "code, message } }`) with codes such as `INV
 │       ├── rate-limit.ts                fixed-window limiter
 │       ├── samples.ts                   demo streams filtered by allowlist
 │       ├── ssrf.ts                      public-IP and DNS checks
+│       ├── media-input.ts               source classification (YouTube / direct / unsupported)
 │       ├── url-validation.ts            shared URL/allowlist validation
 │       ├── youtube.ts                   YouTube link parsing + embed URL builder
+│       ├── youtube-metadata.ts          official oEmbed title/channel (browser -> youtube.com)
 │       └── utils.ts                     cn()
 ├── next.config.ts                       security headers + Tailwind Turbopack loader
 ├── vitest.config.mts
@@ -196,7 +201,7 @@ npm run build
 npm run check
 ```
 
-Unit tests cover YouTube link parsing and embed URLs (watch, youtu.be, Shorts, Live, embed, timestamps, scheme-less input, rejected playlist/channel pages), URL validation, allowlist restrictions, protocol abuse, media-format detection, SSRF/IP classification, metadata inspection (HEAD fallback, redirects, MIME validation, HTTP errors, timeouts), the API request handler (size limits, rate limiting, error mapping), preferences storage, the playback engine (progressive init, codec checks, native HLS, hls.js fallback, quality switching, error mapping, media-error recovery, timeouts, cleanup, clear(), async races), and rate limiting.
+Unit tests cover YouTube link parsing and embed URLs (watch, youtu.be, Shorts, Live, embed, timestamps, scheme-less input, rejected playlist/channel pages), source classification (YouTube vs direct MP4/WebM/HLS vs unsupported, labels), official oEmbed metadata fetching (request shape, error/timeout/abort handling, string caps, invalid-ID guard), URL validation, allowlist restrictions, protocol abuse, media-format detection, SSRF/IP classification, metadata inspection (HEAD fallback, redirects, MIME validation, HTTP errors, timeouts), the API request handler (size limits, rate limiting, error mapping), preferences storage, the playback engine (progressive init, codec checks, native HLS, hls.js fallback, quality switching, error mapping, media-error recovery, timeouts, cleanup, clear(), async races), and rate limiting.
 
 Browser verification was performed with Playwright Core driving installed Chrome 159 in headless mode. See [docs/IMPLEMENTATION_REPORT.md](docs/IMPLEMENTATION_REPORT.md) for the matrix and results.
 
@@ -238,6 +243,7 @@ Detailed instructions for Node hosting, serverless platforms, reverse proxies, a
 YouTube links play **only through YouTube's official embedded player** (`youtube-nocookie.com`). YouTube Lite deliberately does **not** extract YouTube stream URLs, decipher signatures, circumvent DRM, proxy or disguise traffic, or download content. Because playback uses YouTube's own player, its controls, quality menu, captions, ads (when YouTube serves them), and availability rules apply.
 
 - A YouTube video can still refuse to play inside the embed when its owner disables embedding, or when it is age-restricted, region-blocked, private, or removed. The app cannot override those restrictions.
+- YouTube details shown under the player (title, channel) come from YouTube's official oEmbed endpoint and are best-effort: if oEmbed is unreachable, slow, or returns nothing, the player still works with no title shown. Duration, resolution, and live status are not read from the native `<video>` element in YouTube mode and are shown as `—` / `Auto`.
 - YouTube's embed is third-party content loaded only after you press Play on a YouTube link; it may set cookies and collect playback data under Google's policies. See the privacy note in the footer.
 - For YouTube links the app's speed, quality, and duration controls are disabled because playback is managed by YouTube's player; fullscreen still expands the whole player card.
 - DRM/encrypted HLS (`keySystemError`) is rejected with a clear message.

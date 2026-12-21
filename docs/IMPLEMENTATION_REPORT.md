@@ -33,6 +33,8 @@ The experience is a dark charcoal, single-page "screening room" with a restraine
 - Switching from a direct video to YouTube calls the new `engine.clear()` method, which destroys any hls.js instance, pauses the native `<video>`, removes its `src`, clears timers, and resets the engine to idle. Switching back unmounts the iframe and loads the direct source as before.
 - The media slate shows `YouTube / Official embed`, `Auto / Chosen by YouTube`, `— / Shown in player`, and `Embedded / YouTube player`; speed, quality, and duration controls are disabled because YouTube's player owns them. Fullscreen still expands the whole player card (iframe + toolbar + slate).
 - Re-submitting the same link bumps a nonce key so the iframe reloads cleanly.
+- `src/lib/media-input.ts` classifies input into YouTube video, direct MP4/WebM/HLS/media link, empty, or unsupported, and the URL console shows the detected source type (`YouTube video`, `Direct MP4`, `HLS playlist`, `Host not allowed`, `Not a YouTube video`, …) before Play.
+- `src/lib/youtube-metadata.ts` requests YouTube's official oEmbed endpoint from the browser and returns a capped title/channel, rendered in a slim bar under the player. Failures (404, network, malformed JSON, timeout, caller abort) return `null` and never block playback; an in-flight request is aborted on switching away.
 
 ### Reliability and error handling
 
@@ -127,12 +129,14 @@ No pre-existing project files were present (empty workspace apart from directory
 **Libraries**
 
 - `src/lib/allowed-hosts.ts`, `samples.ts`, `url-validation.ts`, `media-format.ts`, `media-errors.ts`, `client-api.ts`, `preferences.ts`, `utils.ts`
-- `src/lib/ssrf.ts`, `inspect.ts`, `rate-limit.ts`, `playback-engine.ts`, `youtube.ts`
+- `src/lib/ssrf.ts`, `inspect.ts`, `rate-limit.ts`, `playback-engine.ts`, `youtube.ts`, `media-input.ts`, `youtube-metadata.ts`
 - `src/lib/api/inspect-handler.ts`
 
 **Tests**
 
 - `src/lib/youtube.test.ts`
+- `src/lib/youtube-metadata.test.ts`
+- `src/lib/media-input.test.ts`
 - `src/lib/url-validation.test.ts`
 - `src/lib/allowed-hosts.test.ts`
 - `src/lib/media-format.test.ts`
@@ -151,7 +155,7 @@ All commands were run from the project root on Windows with Node 24.18.0 and npm
 | --- | --- | --- |
 | Lint | `npm run lint` | **Pass** — 0 errors, 0 warnings (ESLint 10.17.0, `eslint-config-next` 16.5.3) |
 | Typecheck | `npm run typecheck` | **Pass** — `tsc --noEmit` |
-| Unit tests | `npm test` | **Pass** — 10 files, **187 tests**, 0 failed (Vitest 5.1.2) |
+| Unit tests | `npm test` | **Pass** — 12 files, **215 tests**, 0 failed (Vitest 5.1.2) |
 | Production build | `npm run build` | **Pass** — Next.js 16.5.3 (Turbopack), compiled and typechecked; routes: `ƒ /`, `ƒ /api/media/inspect`, `○ /_not-found`, `○ /icon.svg` |
 | Combined gate | `npm run check` | **Pass** — exit 0 (lint → typecheck → tests → build) |
 
@@ -160,6 +164,8 @@ All commands were run from the project root on Windows with Node 24.18.0 and npm
 | Area | Tests | What is covered |
 | --- | --- | --- |
 | YouTube links | 50 | watch / youtu.be / Shorts / Live / embed / v links, extra params, mobile + music + nocookie hosts, scheme-less input, `t`/`start` timestamps (`90`, `90s`, `1m30s`, `1h2m3s`), canonical URL, rejected playlist/channel/home/short-ID/credential/port/ftp links, non-YouTube input left to the direct validator, embed URL building |
+| Source classification | 20 | Empty input, YouTube links (watch/youtu.be/shorts/live), rejected YouTube pages, YouTube classified before the allowlist, direct MP4/WebM/HLS/extensionless links, canonical URL + hostname, unsupported cases (host, format, protocol, SSRF, malformed), displayed labels |
+| YouTube oEmbed metadata | 8 | Official endpoint + encoded watch URL + headers + signal, error status → null, network failure → null, malformed JSON / missing title → null, invalid video IDs make no request, title/author caps, caller abort → null, 6 s timeout → null |
 | URL validation and allowlists | 13 | Supported schemes/extensions, ports, credentials, IP literals, local suffixes, wildcards, suffix lookalikes, malformed input, size limits, dangerous protocols, allowlist-before-format ordering |
 | Env allowlist + samples | 6 | Unset vs empty env, normalization/deduplication, invalid entries, 100-host cap, sample filtering |
 | SSRF classification | 7 | Public/private IPv4, CGNAT, loopback, metadata/link-local, documentation, multicast/reserved, IPv6 special ranges, IPv4-mapped IPv6, DNS answer mixing, DNS failure |
@@ -195,6 +201,10 @@ Tooling: `playwright-core` (installed temporarily with `--no-save --no-package-l
 | YouTube watch link (in-app Chromium 152, final prod build) | Submitted `https://www.youtube.com/watch?v=aqz-KE-bpKQ&t=30s` → iframe `src="https://www.youtube-nocookie.com/embed/aqz-KE-bpKQ?autoplay=1&playsinline=1&rel=0&start=30"`, slate `YouTube / Official embed · Auto / Chosen by YouTube · — / Shown in player · Embedded / YouTube player`, speed/quality disabled, fullscreen enabled; network log showed the frame at `www.youtube-nocookie.com` plus **10 `videoplayback` responses (HTTP 200) from `*.googlevideo.com`** and YouTube playback/watchtime beacons, confirming the video actually streamed inside the page; no console errors | Pass |
 | YouTube → direct MP4 → YouTube switching (final prod build) | YouTube → MP4 sample: iframe removed, MP4 played (`960 × 540`, `Playing | Progressive HTTP`). MP4 → `youtu.be/aqz-KE-bpKQ` (scheme-less): iframe mounted, native `<video>` paused with `src` attribute removed, `controls=false`, input normalized to `https://www.youtube.com/watch?v=aqz-KE-bpKQ` | Pass |
 | Invalid YouTube link (final prod build) | `https://www.youtube.com/playlist?list=…` → "That YouTube link isn't a video…" shown in the URL console while the playing iframe stayed mounted | Pass |
+| Source labels (final prod build, in-app Chromium 152) | Typing `watch?v=…` → `YouTube video`; `flower.mp4` → `Direct MP4`; `x36xhzz.m3u8` → `HLS playlist`; playlist URL → `Not a YouTube video`; `example.com/clip.mp4` → `Host not allowed` | Pass |
+| oEmbed metadata (final prod build) | Submitting `watch?v=aqz-KE-bpKQ&t=15s` showed the title "Big Buck Bunny 60fps 4K - Official Blender Foundation Short Film" and channel `BLENDER` under the player; metadata bar removed when switching to a direct video | Pass |
+| Real playback per source in one pass (final prod build, in-app Chromium 152) | YouTube (iframe + `videoplayback` 200s) → MP4 sample (`960 × 540`, `Playing | Progressive HTTP`) → HLS sample (`Playing | HLS via browser`, 10:34 duration, advancing playhead) | Pass |
+| Mobile-sized screen (Chrome 159 headless via Playwright Core, 390×844, Android 14 Pixel 8 UA, touch, DPR 2.75, final prod build) | Idle overflow 0; YouTube iframe `356×200` (16:9), `youtube-nocookie.com` frame loaded, **2 `videoplayback` responses (HTTP 200) from `*.googlevideo.com`** + playback beacon, oEmbed title/channel shown, speed/quality disabled, overflow 0; MP4 sample `960 × 540` playing, iframe removed, overflow 0; HLS sample playing via browser HLS at `320 × 184`, overflow 0; 0 console errors, 0 page errors, 0 failed app requests | Pass |
 | Lighthouse (in-app browser, final prod build after YouTube support) | Accessibility **100**, Best Practices **100**, SEO **100**, 0 failures. An earlier run scored Accessibility 96 due to low-contrast muted text at partial opacity; secondary text was moved to full muted-foreground tokens, after which all three categories scored 100. | Pass |
 
 ### API smoke checks (final production server)
@@ -211,7 +221,7 @@ Tooling: `playwright-core` (installed temporarily with `--no-save --no-package-l
 
 ### Bundle observation
 
-Initial page load (Playwright response bodies, decoded bytes, before HTTP compression): 7 JS chunks totaling **~593 KB**, fonts **~65 KB**, CSS **~37 KB** (~695 KB total). The hls.js fallback chunk is **~582 KB decoded** and loaded only when HLS fallback is needed. YouTube support adds only the small `youtube.ts` parser to the app bundle; YouTube's player assets load from `youtube-nocookie.com` only after a YouTube link is played. Hosting platforms normally serve these with Brotli/gzip. This is a Next.js/React baseline plus the small app surface; there is no animation, chart, state, or UI-kit library.
+Initial page load (Playwright response bodies, decoded bytes, before HTTP compression): 7 JS chunks totaling **~593 KB**, fonts **~65 KB**, CSS **~37 KB** (~695 KB total). The hls.js fallback chunk is **~582 KB decoded** and loaded only when HLS fallback is needed. YouTube support adds only the small `youtube.ts`, `media-input.ts`, and `youtube-metadata.ts` modules to the app bundle; YouTube's player assets load from `youtube-nocookie.com` only after a YouTube link is played. Hosting platforms normally serve these with Brotli/gzip. This is a Next.js/React baseline plus the small app surface; there is no animation, chart, state, or UI-kit library.
 
 ## 6. Known limitations
 
@@ -222,7 +232,7 @@ Initial page load (Playwright response bodies, decoded bytes, before HTTP compre
 - DRM/encrypted HLS is not supported (`DRM_UNSUPPORTED`).
 - Progressive and native HLS failures are opaque in browsers; when the cause cannot be identified, the app shows a combined expired/blocked/codec message rather than guessing.
 - No custom subtitle/audio-track menu; native controls and hls.js defaults apply.
-- Firefox, Safari/iOS, and physical Android tablets were not run in this pass. The behavior is designed for them, and the browser support document states what is verified vs expected. Very old Chromium below the Next.js 16 baseline is not supported. The YouTube embed was verified in desktop Chromium 152 only.
+- Firefox, Safari/iOS, and physical Android tablets were not run in this pass. The behavior is designed for them, and the browser support document states what is verified vs expected. Very old Chromium below the Next.js 16 baseline is not supported. The YouTube embed was verified in desktop Chromium 152 and in Chrome 159 at a 390×844 mobile viewport (Android UA/touch emulation); physical Android tablets and iOS/Safari were not run in this pass.
 - The inspect rate limiter is per process and the client key relies on forwarded headers; add edge/WAF rate limiting for public multi-instance deployments.
 - DNS rebinding TOCTOU is a residual SSRF risk inherent to resolving and then calling `fetch`; only allowlist domains you trust and add egress restrictions in high-assurance environments.
 - CSP uses `'unsafe-inline'` for scripts/styles due to Next.js/React inline output; a nonce-based CSP is a future hardening option.

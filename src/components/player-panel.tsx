@@ -9,6 +9,7 @@ import type { MediaMetadata } from "@/lib/inspect";
 import type { PlaybackMode, PlaybackPhase, QualityLevel, QualitySelection, TimeInfo } from "@/lib/playback-engine";
 import { cn } from "@/lib/utils";
 import { buildYouTubeEmbedUrl, type YouTubeTarget } from "@/lib/youtube";
+import type { YouTubeMetadata } from "@/lib/youtube-metadata";
 
 export const PLAYBACK_SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2] as const;
 
@@ -17,6 +18,7 @@ interface PlayerPanelProps {
   videoRef: RefObject<HTMLVideoElement | null>;
   media: MediaMetadata | null;
   youtube: (YouTubeTarget & { nonce: number }) | null;
+  youtubeMeta: YouTubeMetadata | null;
   phase: PlaybackPhase;
   error: ErrorCopy | null;
   levels: readonly QualityLevel[];
@@ -117,6 +119,7 @@ export function PlayerPanel({
   videoRef,
   media,
   youtube,
+  youtubeMeta,
   phase,
   error,
   levels,
@@ -327,6 +330,22 @@ export function PlayerPanel({
           </div>
         )}
       </div>
+
+      {isYouTube && youtubeMeta && (
+        <div
+          id="youtube-meta"
+          className="flex min-w-0 items-center justify-between gap-3 border-t border-border bg-[#0d0d12] px-3 py-2.5 sm:px-4"
+        >
+          <p className="min-w-0 truncate text-xs font-medium text-foreground sm:text-[13px]" title={youtubeMeta.title}>
+            {youtubeMeta.title}
+          </p>
+          {youtubeMeta.authorName && (
+            <span className="max-w-[40%] shrink-0 truncate font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
+              {youtubeMeta.authorName}
+            </span>
+          )}
+        </div>
+      )}
 
       <div className="player-chrome flex flex-wrap items-center gap-2 border-t border-border bg-[#0d0d12] px-3 py-3 sm:px-4">
         <div className="flex flex-wrap items-center gap-2">

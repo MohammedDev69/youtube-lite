@@ -9,6 +9,7 @@ import { UrlConsole } from "@/components/url-console";
 import { requestMediaInspection } from "@/lib/client-api";
 import type { MediaMetadata } from "@/lib/inspect";
 import { getErrorCopy, type ErrorCopy } from "@/lib/media-errors";
+import { classifyMediaInput, describeMediaInput } from "@/lib/media-input";
 import {
   createPlaybackEngine,
   type PlaybackEngine,
@@ -27,7 +28,8 @@ import {
 } from "@/lib/preferences";
 import type { MediaSample } from "@/lib/samples";
 import { validateMediaUrl } from "@/lib/url-validation";
-import { parseYouTubeUrl, type YouTubeTarget } from "@/lib/youtube";
+import type { YouTubeTarget } from "@/lib/youtube";
+import { fetchYouTubeMetadata, type YouTubeMetadata } from "@/lib/youtube-metadata";
 
 interface HomeShellProps {
   allowedHosts: string[];
@@ -59,6 +61,7 @@ export function HomeShell({ allowedHosts, samples }: HomeShellProps) {
 
   const [media, setMedia] = useState<MediaMetadata | null>(null);
   const [youtube, setYoutube] = useState<(YouTubeTarget & { url: string; nonce: number }) | null>(null);
+  const [youtubeMeta, setYoutubeMeta] = useState<YouTubeMetadata | null>(null);
   const [phase, setPhase] = useState<PlaybackPhase>("idle");
   const [playbackError, setPlaybackError] = useState<ErrorCopy | null>(null);
   const [levels, setLevels] = useState<QualityLevel[]>([]);
@@ -82,6 +85,7 @@ export function HomeShell({ allowedHosts, samples }: HomeShellProps) {
   const engineRef = useRef<PlaybackEngine | null>(null);
   const inspectingRef = useRef(false);
   const prefsRef = useRef<Preferences>(prefs);
+  const youtubeMetaAbortRef = useRef<AbortController | null>(null);
 
   // One engine for the life of the page; switching videos reuses the same <video>.
   useEffect(() => {
@@ -115,6 +119,8 @@ export function HomeShell({ allowedHosts, samples }: HomeShellProps) {
     if (video) video.playbackRate = speed;
   }, [speed, media]);
 
+  useEffect(() => () => youtubeMetaAbortRef.current?.abort(), []);
+
   function scrollPlayerIntoView() {
     const player = playerRef.current;
     if (!player) return;
@@ -132,16 +138,17 @@ export function HomeShell({ allowedHosts, samples }: HomeShellProps) {
   async function submitUrl(rawUrl: string) {
     if (inspectingRef.current) return;
 
+    const classification = classifyMediaInput(rawUrl, allowedHosts);
+
     // YouTube links play through the official embedded player: no server fetch, no allowlist check.
-    const youtubeResult = parseYouTubeUrl(rawUrl);
-    if (youtubeResult.ok) {
+    if (classification.kind === "youtube") {
       const engine = engineRef.current;
       if (!engine) {
         setFormError(getErrorCopy("INTERNAL_ERROR"));
         return;
       }
       engine.clear();
-      setDraftUrl(youtubeResult.canonicalUrl);
+      setDraftUrl(classification.canonicalUrl);
       setFormError(null);
       setPlaybackError(null);
       setMedia(null);
@@ -149,22 +156,26 @@ export function HomeShell({ allowedHosts, samples }: HomeShellProps) {
       setLevels([]);
       setQuality("auto");
       setYoutube((previous) => ({
-        ...youtubeResult.target,
-        url: youtubeResult.canonicalUrl,
+        ...classification.target,
+        url: classification.canonicalUrl,
         nonce: (previous?.nonce ?? 0) + 1,
       }));
-      if (prefsRef.current.rememberLink) saveRememberedLink(youtubeResult.canonicalUrl);
+      if (prefsRef.current.rememberLink) saveRememberedLink(classification.canonicalUrl);
       scrollPlayerIntoView();
-      return;
-    }
-    if (youtubeResult.reason === "invalid-youtube") {
-      setFormError(getErrorCopy("YOUTUBE_LINK_UNSUPPORTED"));
+
+      // Official oEmbed title/channel (browser -> youtube.com). Failure never blocks playback.
+      youtubeMetaAbortRef.current?.abort();
+      const controller = new AbortController();
+      youtubeMetaAbortRef.current = controller;
+      setYoutubeMeta(null);
+      void fetchYouTubeMetadata(classification.target.videoId, controller.signal).then((meta) => {
+        if (!controller.signal.aborted) setYoutubeMeta(meta);
+      });
       return;
     }
 
-    const validation = validateMediaUrl(rawUrl, allowedHosts);
-    if (!validation.ok) {
-      setFormError(getErrorCopy(validation.code));
+    if (classification.kind !== "direct") {
+      setFormError(getErrorCopy(classification.kind === "empty" ? "EMPTY_URL" : classification.code));
       return;
     }
 
@@ -173,7 +184,7 @@ export function HomeShell({ allowedHosts, samples }: HomeShellProps) {
     setFormError(null);
 
     try {
-      const outcome = await requestMediaInspection(validation.canonicalUrl);
+      const outcome = await requestMediaInspection(classification.canonicalUrl);
       if (!outcome.ok) {
         setFormError(getErrorCopy(outcome.code));
         return;
@@ -193,8 +204,10 @@ export function HomeShell({ allowedHosts, samples }: HomeShellProps) {
       }
 
       const metadata = outcome.metadata;
-      setDraftUrl(validation.canonicalUrl);
+      youtubeMetaAbortRef.current?.abort();
+      setDraftUrl(classification.canonicalUrl);
       setYoutube(null);
+      setYoutubeMeta(null);
       setPlaybackError(null);
       setTimeInfo(EMPTY_INFO);
       setLevels([]);
@@ -282,15 +295,16 @@ export function HomeShell({ allowedHosts, samples }: HomeShellProps) {
     if (!next.rememberLink) {
       saveRememberedLink("");
     } else if (!previous.rememberLink) {
-      const youtubeResult = parseYouTubeUrl(inputUrl);
-      const validated = validateMediaUrl(inputUrl, allowedHosts);
+      const classification = classifyMediaInput(inputUrl, allowedHosts);
       const candidate =
         media?.requestedUrl ??
         youtube?.url ??
-        (youtubeResult.ok ? youtubeResult.canonicalUrl : validated.ok ? inputUrl.trim() : "");
+        (classification.kind === "youtube" || classification.kind === "direct" ? classification.canonicalUrl : "");
       if (candidate) saveRememberedLink(candidate);
     }
   }
+
+  const detectedLabel = describeMediaInput(classifyMediaInput(inputUrl, allowedHosts));
 
   return (
     <div id="top" className="relative flex min-h-screen min-h-dvh flex-col overflow-x-clip">
@@ -335,6 +349,7 @@ export function HomeShell({ allowedHosts, samples }: HomeShellProps) {
             error={formError}
             isInspecting={isInspecting}
             samples={samples}
+            detectedLabel={detectedLabel}
           />
         </section>
 
@@ -343,6 +358,7 @@ export function HomeShell({ allowedHosts, samples }: HomeShellProps) {
           videoRef={videoRef}
           media={media}
           youtube={youtube}
+          youtubeMeta={youtubeMeta}
           phase={phase}
           error={playbackError}
           levels={levels}

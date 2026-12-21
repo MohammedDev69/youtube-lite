@@ -18,6 +18,7 @@ interface UrlConsoleProps {
   error: ErrorCopy | null;
   isInspecting: boolean;
   samples: readonly MediaSample[];
+  detectedLabel: string | null;
 }
 
 export function UrlConsole({
@@ -30,6 +31,7 @@ export function UrlConsole({
   error,
   isInspecting,
   samples,
+  detectedLabel,
 }: UrlConsoleProps) {
   return (
     <div className="w-full max-w-xl rounded-2xl border border-border-strong bg-surface p-4 shadow-[0_28px_70px_-36px_rgba(0,0,0,0.95)] sm:p-5 lg:max-w-none">
@@ -44,7 +46,12 @@ export function UrlConsole({
           <label htmlFor="media-url" className="font-mono text-[10px] font-medium uppercase tracking-[0.2em] text-muted-foreground">
             Source URL
           </label>
-          <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">HTTPS only</span>
+          <span
+            id="detected-source-type"
+            className="font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground"
+          >
+            {detectedLabel ?? "HTTPS only"}
+          </span>
         </div>
 
         <div

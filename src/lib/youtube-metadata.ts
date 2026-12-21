@@ -1,0 +1,53 @@
+export interface YouTubeMetadata {
+  title: string;
+  authorName: string;
+}
+
+const OEMBED_ENDPOINT = "https://www.youtube.com/oembed";
+const REQUEST_TIMEOUT_MS = 6_000;
+const VIDEO_ID_PATTERN = /^[A-Za-z0-9_-]{11}$/;
+const MAX_TITLE_LENGTH = 200;
+const MAX_AUTHOR_LENGTH = 100;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Fetches official oEmbed metadata (title and channel) for a YouTube video.
+ * The request goes from the browser straight to youtube.com (oEmbed allows CORS),
+ * so the link never touches this site's server. Returns null when metadata is
+ * unavailable (private, removed, offline, timeout) — playback is never blocked.
+ */
+export async function fetchYouTubeMetadata(videoId: string, signal?: AbortSignal): Promise<YouTubeMetadata | null> {
+  if (!VIDEO_ID_PATTERN.test(videoId)) return null;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  const forwardAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) controller.abort();
+    else signal.addEventListener("abort", forwardAbort, { once: true });
+  }
+
+  try {
+    const watchUrl = `https://www.youtube.com/watch?v=${videoId}`;
+    const url = `${OEMBED_ENDPOINT}?url=${encodeURIComponent(watchUrl)}&format=json`;
+    const response = await fetch(url, { signal: controller.signal, headers: { Accept: "application/json" } });
+    if (!response.ok) return null;
+
+    const data: unknown = await response.json();
+    if (!isRecord(data)) return null;
+
+    const title = typeof data.title === "string" ? data.title.trim() : "";
+    const authorName = typeof data.author_name === "string" ? data.author_name.trim() : "";
+    if (title === "") return null;
+
+    return { title: title.slice(0, MAX_TITLE_LENGTH), authorName: authorName.slice(0, MAX_AUTHOR_LENGTH) };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", forwardAbort);
+  }
+}

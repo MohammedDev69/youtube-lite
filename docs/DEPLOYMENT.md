@@ -13,7 +13,7 @@ YouTube Lite is a standard Next.js 16 application. It needs a Node.js runtime fo
 
 | Variable | Required | Default | Notes |
 | --- | --- | --- | --- |
-| `MEDIA_ALLOWED_HOSTS` | Recommended | `interactive-examples.mdn.mozilla.net,test-streams.mux.dev` if unset | Comma-separated exact hosts and `*.wildcard` subdomains. Empty string denies all. Read per request — no rebuild needed to change it. |
+| `MEDIA_ALLOWED_HOSTS` | Recommended | `interactive-examples.mdn.mozilla.net,test-streams.mux.dev` if unset | Comma-separated exact hosts and `*.wildcard` subdomains. Empty string denies all. Read per request — no rebuild needed to change it. Applies to direct MP4/WebM/HLS links only; YouTube links use the official embed and never need an entry here. |
 | `INSPECT_RATE_LIMIT` | No | `30` | Per-bucket requests per window (1–10000). Read at server start. |
 | `INSPECT_RATE_WINDOW_MS` | No | `60000` | Window in ms (1000–3600000). Read at server start. |
 | `PORT` | No | `3000` | Used by `next start` on Node hosting. Most PaaS platforms set this automatically. |
