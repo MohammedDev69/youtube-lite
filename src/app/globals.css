@@ -1,0 +1,116 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+  --background: #09090c;
+  --foreground: #f4f2f8;
+  --surface: #121218;
+  --surface-raised: #191920;
+  --surface-strong: #23232c;
+  --border: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --muted: #24242d;
+  --muted-foreground: #9e9aac;
+  --primary: #8b6cf6;
+  --primary-hover: #9d83f8;
+  --primary-foreground: #0c0914;
+  --danger: #ff8585;
+  --success: #74dfb3;
+  --ring: rgba(139, 108, 246, 0.65);
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-surface: var(--surface);
+  --color-surface-raised: var(--surface-raised);
+  --color-surface-strong: var(--surface-strong);
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-primary: var(--primary);
+  --color-primary-hover: var(--primary-hover);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-danger: var(--danger);
+  --color-success: var(--success);
+  --color-ring: var(--ring);
+
+  --font-sans: var(--font-manrope), ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: var(--font-jetbrains-mono), ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+@layer base {
+  * {
+    border-color: var(--border);
+  }
+
+  html {
+    background-color: var(--background);
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+  }
+
+  body {
+    background-color: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  ::selection {
+    background-color: rgba(139, 108, 246, 0.38);
+    color: #ffffff;
+  }
+
+  option {
+    background-color: #191920;
+    color: #f4f2f8;
+  }
+}
+
+/* Fullscreen the whole player card so quality and speed stay reachable. */
+.player-shell:fullscreen {
+  display: flex;
+  width: 100vw;
+  height: 100vh;
+  max-width: none;
+  flex-direction: column;
+  justify-content: center;
+  border: 0;
+  border-radius: 0;
+  background-color: #000000;
+}
+
+.player-shell:fullscreen .player-stage {
+  aspect-ratio: auto;
+  min-height: 0;
+  flex: 1 1 auto;
+}
+
+.player-shell:fullscreen .player-chrome {
+  flex: 0 0 auto;
+}
+
+@media (max-height: 480px) {
+  .player-shell:fullscreen .player-slate {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
