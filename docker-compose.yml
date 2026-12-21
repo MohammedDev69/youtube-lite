@@ -1,0 +1,78 @@
+# Local full stack: PostgreSQL + Redis + NestJS API + Next.js web.
+#   docker compose up --build
+# Web: http://localhost:3000   API: http://localhost:4000/api   Swagger: /api/docs
+# NOTE: authored but not executed in the development environment (no Docker there).
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: youtube_lite
+      POSTGRES_PASSWORD: youtube_lite
+      POSTGRES_DB: youtube_lite
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U youtube_lite -d youtube_lite"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  api:
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+    environment:
+      NODE_ENV: production
+      PORT: 4000
+      DATABASE_URL: postgresql://youtube_lite:youtube_lite@postgres:5432/youtube_lite?schema=public
+      REDIS_URL: redis://redis:6379
+      WEB_ORIGIN: http://localhost:3000
+      MEDIA_ALLOWED_HOSTS: interactive-examples.mdn.mozilla.net,test-streams.mux.dev,dash.akamaized.net,stream.mux.com,*.cloudflarestream.com
+      STORAGE_DRIVER: local
+      STORAGE_LOCAL_DIR: /app/server/.data/storage
+      MAX_UPLOAD_BYTES: 2147483648
+      SWAGGER_ENABLED: "true"
+    volumes:
+      - storage:/app/server/.data/storage
+    ports:
+      - "4000:4000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/api/config').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        API_ORIGIN: http://api:4000
+    environment:
+      API_ORIGIN: http://api:4000
+      MEDIA_ALLOWED_HOSTS: interactive-examples.mdn.mozilla.net,test-streams.mux.dev,dash.akamaized.net,stream.mux.com,*.cloudflarestream.com
+    ports:
+      - "3000:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  pgdata:
+  storage:

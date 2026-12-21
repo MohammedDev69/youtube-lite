@@ -35,6 +35,13 @@ export const MEDIA_SAMPLES: readonly MediaSample[] = [
     note: "Public test stream · 5 renditions",
     url: "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8",
   },
+  {
+    id: "akamai-dash",
+    label: "Akamai test",
+    format: "dash",
+    note: "Public MPEG-DASH manifest · adaptive",
+    url: "https://dash.akamaized.net/akamai/bbb_30fps/bbb_30fps.mpd",
+  },
 ];
 
 export function getAvailableSamples(allowedHosts: readonly string[]): MediaSample[] {

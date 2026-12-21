@@ -19,7 +19,7 @@ describe("classifyMediaInput", () => {
   ])("classifies %s as a YouTube video", (input) => {
     const result = classifyMediaInput(input, HOSTS);
     expect(result).toMatchObject({ kind: "youtube", target: { videoId: ID } });
-    expect(describeMediaInput(result)).toBe("YouTube video");
+    expect(describeMediaInput(result)).toBe("YouTube — metadata only");
   });
 
   it("classifies YouTube pages that are not a single video as unsupported YouTube links", () => {

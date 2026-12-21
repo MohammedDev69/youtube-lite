@@ -2,19 +2,23 @@ import type { NextConfig } from "next";
 
 const isProduction = process.env.NODE_ENV === "production";
 
+// The NestJS API runs beside the web app. Next.js proxies /api/* so the browser
+// only ever talks to this origin (same-origin cookies are irrelevant: the app has
+// no accounts, and video IDs act as unguessable capability links).
+const apiOrigin = (process.env.API_ORIGIN ?? "http://localhost:4000").replace(/\/+$/, "");
+
 // Next.js injects inline hydration scripts and style attributes, so
-// 'unsafe-inline' is required for those directives. Media and connect sources
-// stay on HTTPS; the allowlist is enforced by the app and the inspect API.
-// YouTube's official embed is the only third-party frame allowed.
+// 'unsafe-inline' is required for those directives. No third-party frame is
+// allowed: YouTube links are metadata-only and never embedded.
 const contentSecurityPolicy = [
   "default-src 'self'",
   "script-src 'self' 'unsafe-inline'",
   "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data: blob:",
+  "img-src 'self' data: blob: https:",
   "font-src 'self' data:",
   "media-src 'self' https: blob:",
   "connect-src 'self' https:",
-  "frame-src https://www.youtube-nocookie.com https://www.youtube.com",
+  "frame-src 'none'",
   "worker-src 'self' blob:",
   "frame-ancestors 'none'",
   "base-uri 'self'",
@@ -32,6 +36,9 @@ const nextConfig: NextConfig = {
         as: "*.css",
       },
     },
+  },
+  async rewrites() {
+    return [{ source: "/api/:path*", destination: `${apiOrigin}/api/:path*` }];
   },
   async headers() {
     const securityHeaders = [

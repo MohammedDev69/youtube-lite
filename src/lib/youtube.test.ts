@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildYouTubeEmbedUrl, parseStartSeconds, parseYouTubeUrl } from "./youtube";
+import { parseStartSeconds, parseYouTubeUrl } from "./youtube";
 
 const ID = "dQw4w9WgXcQ";
 
@@ -89,20 +89,5 @@ describe("parseStartSeconds", () => {
 
   it.each([null, "", "0", "0s", "-5", "abc", "1m30", "999999999999999999999h"])("ignores invalid value %s", (input) => {
     expect(parseStartSeconds(input)).toBeNull();
-  });
-});
-
-describe("buildYouTubeEmbedUrl", () => {
-  it("builds the privacy-enhanced embed URL with playback parameters", () => {
-    expect(buildYouTubeEmbedUrl(ID)).toBe(
-      "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?autoplay=1&playsinline=1&rel=0",
-    );
-  });
-
-  it("includes a start offset only when positive", () => {
-    expect(buildYouTubeEmbedUrl(ID, 90)).toBe(
-      "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?autoplay=1&playsinline=1&rel=0&start=90",
-    );
-    expect(buildYouTubeEmbedUrl(ID, 0)).toBe(buildYouTubeEmbedUrl(ID));
   });
 });

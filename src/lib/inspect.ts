@@ -107,7 +107,7 @@ export async function inspectMediaUrl(rawUrl: string, options: InspectOptions): 
           cache: "no-store",
           signal: controller.signal,
           headers: {
-            Accept: "application/vnd.apple.mpegurl, application/x-mpegURL, video/mp4, video/webm, */*;q=0.1",
+            Accept: "application/vnd.apple.mpegurl, application/x-mpegURL, application/dash+xml, video/mp4, video/webm, */*;q=0.1",
             "User-Agent": USER_AGENT,
             ...extraHeaders,
           },
@@ -169,7 +169,7 @@ export async function inspectMediaUrl(rawUrl: string, options: InspectOptions): 
     if (!format) return { ok: false, code: "UNSUPPORTED_FORMAT" };
 
     let acceptsRanges: boolean | null = null;
-    if (format === "hls") {
+    if (format === "hls" || format === "dash") {
       acceptsRanges = null;
     } else if (rangedProbe) {
       acceptsRanges = probeStatus === 206 ? true : probeStatus === 200 ? false : null;
@@ -184,7 +184,7 @@ export async function inspectMediaUrl(rawUrl: string, options: InspectOptions): 
       host,
       format,
       mimeType: contentType,
-      sizeBytes: format === "hls" ? null : parseContentLength(response.headers.get("content-length")),
+      sizeBytes: format === "hls" || format === "dash" ? null : parseContentLength(response.headers.get("content-length")),
       acceptsRanges,
     };
 

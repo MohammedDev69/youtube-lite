@@ -6,6 +6,7 @@ export type MediaErrorCode =
   | "HOST_NOT_ALLOWED"
   | "UNSUPPORTED_FORMAT"
   | "INVALID_REQUEST"
+  | "NOT_FOUND"
   | "RATE_LIMITED"
   | "MEDIA_NOT_FOUND"
   | "LINK_EXPIRED"
@@ -18,10 +19,20 @@ export type MediaErrorCode =
   | "NETWORK_ERROR"
   | "HLS_UNSUPPORTED"
   | "HLS_PLAYBACK_FAILED"
+  | "DASH_UNSUPPORTED"
+  | "DASH_PLAYBACK_FAILED"
   | "DRM_UNSUPPORTED"
   | "PLAYBACK_TIMEOUT"
   | "PLAYBACK_BLOCKED"
-  | "YOUTUBE_LINK_UNSUPPORTED";
+  | "YOUTUBE_LINK_UNSUPPORTED"
+  | "VIDEO_NOT_FOUND"
+  | "PLAYBACK_NOT_AVAILABLE"
+  | "PROCESSING_FAILED"
+  | "STORAGE_FAILURE"
+  | "UPLOAD_TOO_LARGE"
+  | "UNSUPPORTED_MEDIA_TYPE"
+  | "DURATION_TOO_LONG"
+  | "SUBTITLE_INVALID";
 
 export interface ErrorCopy {
   title: string;
@@ -31,7 +42,7 @@ export interface ErrorCopy {
 export const ERROR_COPY: Record<MediaErrorCode, ErrorCopy> = {
   EMPTY_URL: {
     title: "Paste a video link first",
-    message: "Copy a YouTube link or a direct MP4, WebM, or HLS (.m3u8) link and paste it above.",
+    message: "Paste a direct MP4, WebM, HLS (.m3u8), or DASH (.mpd) link, or upload a video you are authorized to distribute.",
   },
   INVALID_URL: {
     title: "That link doesn't look right",
@@ -47,19 +58,22 @@ export const ERROR_COPY: Record<MediaErrorCode, ErrorCopy> = {
   },
   HOST_NOT_ALLOWED: {
     title: "This host isn't enabled",
-    message:
-      "YouTube links always work here. Other links must come from this site's configured media hosts — ask the site operator to allow this domain.",
+    message: "This media host isn't on the site allowlist. Ask the site operator to allow it, or upload a video you are authorized to distribute.",
   },
   UNSUPPORTED_FORMAT: {
     title: "This format isn't supported",
-    message: "Paste a YouTube link or a direct MP4, WebM, or HLS (.m3u8) stream. Web pages and other file types can't be played.",
+    message: "Use a direct MP4, WebM, HLS (.m3u8), or DASH (.mpd) source, or upload a video file.",
   },
   INVALID_REQUEST: {
     title: "That request wasn't valid",
     message: "Reload the page and try again.",
   },
+  NOT_FOUND: {
+    title: "Not found",
+    message: "The requested resource doesn't exist.",
+  },
   RATE_LIMITED: {
-    title: "Too many checks at once",
+    title: "Too many requests at once",
     message: "Wait a moment, then try again.",
   },
   MEDIA_NOT_FOUND: {
@@ -84,11 +98,11 @@ export const ERROR_COPY: Record<MediaErrorCode, ErrorCopy> = {
   },
   INTERNAL_ERROR: {
     title: "Something went wrong",
-    message: "The link couldn't be checked right now. Try again in a moment.",
+    message: "The request couldn't be completed right now. Try again in a moment.",
   },
   CODEC_UNSUPPORTED: {
-    title: "Your browser can't decode this video",
-    message: "The link works, but this browser lacks a codec it needs. Try an MP4 (H.264/AAC) version or a current browser.",
+    title: "This browser can't decode the video",
+    message: "The source works, but this browser lacks a codec it needs. Try an MP4 (H.264/AAC) version or a current browser.",
   },
   CORS_RESTRICTED: {
     title: "The stream host blocked playback",
@@ -107,6 +121,14 @@ export const ERROR_COPY: Record<MediaErrorCode, ErrorCopy> = {
     title: "The HLS stream couldn't play",
     message: "The playlist was found, but the stream failed. It may be offline, malformed, or blocked by its host.",
   },
+  DASH_UNSUPPORTED: {
+    title: "DASH isn't supported in this browser",
+    message: "This browser doesn't expose Media Source Extensions for MPEG-DASH. Try a current Chrome, Edge, or Firefox.",
+  },
+  DASH_PLAYBACK_FAILED: {
+    title: "The DASH stream couldn't play",
+    message: "The manifest was found, but the stream failed. It may be offline, malformed, or blocked by its host.",
+  },
   DRM_UNSUPPORTED: {
     title: "This stream is protected",
     message: "Encrypted or DRM-protected streams aren't supported by YouTube Lite.",
@@ -121,9 +143,40 @@ export const ERROR_COPY: Record<MediaErrorCode, ErrorCopy> = {
       "The link may have expired, the host may block playback on other sites (CORS or hotlink protection), or the browser may not support its codec.",
   },
   YOUTUBE_LINK_UNSUPPORTED: {
-    title: "That YouTube link isn't a video",
-    message:
-      "Paste a link to a single YouTube video, Shorts, or Live stream (for example youtube.com/watch?v=…). Playlists, channels, and home pages can't be played.",
+    title: "That YouTube link isn't a single video",
+    message: "Paste a link to a single YouTube video, Shorts, or Live stream. Playlists, channels, and home pages can't be recognized.",
+  },
+  VIDEO_NOT_FOUND: {
+    title: "Video not found",
+    message: "This video doesn't exist or was removed. Go back and add another source.",
+  },
+  PLAYBACK_NOT_AVAILABLE: {
+    title: "This video can't be played here",
+    message: "This entry has no independent, authorized media source. Add a direct stream or upload a copy you are authorized to distribute.",
+  },
+  PROCESSING_FAILED: {
+    title: "Video processing failed",
+    message: "The source file couldn't be prepared for streaming. Try another file or re-upload.",
+  },
+  STORAGE_FAILURE: {
+    title: "Storage is unavailable",
+    message: "The video could not be stored or read right now. Try again in a moment.",
+  },
+  UPLOAD_TOO_LARGE: {
+    title: "This file is too large",
+    message: "Upload a smaller file. The server enforces a maximum upload size.",
+  },
+  UNSUPPORTED_MEDIA_TYPE: {
+    title: "That file type isn't supported",
+    message: "Upload an MP4, WebM, MOV, M4V, or MKV file that contains a video stream.",
+  },
+  DURATION_TOO_LONG: {
+    title: "This video is too long",
+    message: "The file exceeds the configured processing duration limit. Trim it or ask the site operator to raise the limit.",
+  },
+  SUBTITLE_INVALID: {
+    title: "That subtitle file isn't valid",
+    message: "Upload a WebVTT (.vtt) file that starts with WEBVTT.",
   },
 };
 
@@ -138,16 +191,16 @@ export function isMediaErrorCode(value: unknown): value is MediaErrorCode {
 export interface ApiErrorBody {
   ok: false;
   error: {
-    code: MediaErrorCode;
+    code: MediaErrorCode | string;
     message: string;
   };
 }
 
-export function errorBody(code: MediaErrorCode): ApiErrorBody {
-  return { ok: false, error: { code, message: getErrorCopy(code).message } };
+export function errorBody(code: MediaErrorCode, message?: string): ApiErrorBody {
+  return { ok: false, error: { code, message: message ?? getErrorCopy(code).message } };
 }
 
-/** Extracts a known error code from an inspect API error payload. */
+/** Extracts a known error code from an API error payload. */
 export function errorCodeFromPayload(payload: unknown): MediaErrorCode {
   if (typeof payload === "object" && payload !== null) {
     const error = (payload as { error?: unknown }).error;

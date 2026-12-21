@@ -1,0 +1,59 @@
+{
+  "name": "youtube-lite-api",
+  "version": "1.0.0",
+  "private": true,
+  "description": "NestJS API for YouTube Lite: source resolution, authorized uploads, FFmpeg HLS/DASH processing, and streaming.",
+  "scripts": {
+    "dev": "nest start --watch",
+    "build": "nest build",
+    "start": "node dist/server/src/main.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "prisma:generate": "prisma generate",
+    "prisma:migrate": "prisma migrate deploy",
+    "prisma:diff": "prisma migrate diff --from-empty --to-schema-datamodel prisma/schema.prisma --script"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "^3.1194.0",
+    "@aws-sdk/s3-request-presigner": "^3.1194.0",
+    "@nestjs/bullmq": "^12.0.2",
+    "@nestjs/common": "^12.7.4",
+    "@nestjs/core": "^12.7.4",
+    "@nestjs/platform-express": "^12.7.4",
+    "@nestjs/swagger": "^12.1.3",
+    "@prisma/client": "^6.19.3",
+    "bullmq": "^6.9.0",
+    "ffmpeg-static": "^5.3.0",
+    "ffprobe-static": "^3.1.0",
+    "helmet": "^9.0.0",
+    "ioredis": "^6.2.0",
+    "multer": "^2.5.0",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@nestjs/cli": "^12.0.0",
+    "@nestjs/testing": "^12.7.4",
+    "@swc/core": "^1.13.0",
+    "@types/express": "^5.0.0",
+    "@types/multer": "^2.0.0",
+    "@types/node": "^24.0.0",
+    "@types/supertest": "^6.0.0",
+    "prisma": "^6.19.3",
+    "supertest": "^7.3.2",
+    "typescript": "^5.9.0",
+    "unplugin-swc": "^1.5.0",
+    "vitest": "^5.1.2"
+  },
+  "allowScripts": {
+    "@prisma/client@6.19.3": true,
+    "@prisma/engines@6.19.3": true,
+    "prisma@6.19.3": true,
+    "@swc/core@1.16.32": true,
+    "ffmpeg-static@5.3.0": true,
+    "msgpackr-extract@3.0.7": true,
+    "@scarf/scarf": false
+  }
+}

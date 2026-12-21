@@ -1,217 +1,78 @@
-# Security Documentation
+# Security model
 
-This document describes the security model of YouTube Lite, what is enforced in code, and what the operator must still do when deploying it.
+YouTube Lite is a two-process app: a Next.js web app that proxies `/api/*` to a NestJS API. The API stores records in PostgreSQL, uses Redis (BullMQ) for upload jobs, and stores media in local disk or an S3-compatible bucket. There are **no accounts**. A video UUID in a URL is an unguessable capability link; anyone with the link can view or play that video. Do not treat video URLs as private.
 
-## 1. Scope and design principles
+## What the platform refuses to do
 
-YouTube Lite has no database, no authentication, no user accounts, and no media proxy. Its attack surface is intentionally small:
+- No YouTube iframe/embed. CSP sets `frame-src 'none'` and no player frame code exists. YouTube links are classified on the server, public metadata (title, channel, thumbnail) is fetched from the official YouTube Data API or official oEmbed endpoint, and the record is marked unplayable.
+- No stream-URL extraction, signature deciphering, DRM bypass, or access-control bypass.
+- No proxy of arbitrary user URLs beyond the verified direct media URL redirect (see below); the API never fetches or re-hosts third-party media except for the metadata inspection request.
 
-1. The public page and its static assets.
-2. One JSON endpoint, `POST /api/media/inspect`, which validates a URL and returns metadata.
-3. The user's browser, which streams media directly from the chosen media host.
-4. YouTube's official embedded player (`https://www.youtube-nocookie.com/embed/<id>`), framed only after the user submits a YouTube video link. YouTube links are parsed in the browser and are never sent to this site's server.
+## URL validation and SSRF controls (`src/lib/url-validation.ts`, `src/lib/ssrf.ts`, `src/lib/inspect.ts`)
 
-Two principles drive the design:
+Direct and hosted media URLs submitted to `POST /api/videos/resolve` must pass, in order:
 
-- **The server never fetches arbitrary user URLs.** It only sends `HEAD` (or a one-byte ranged `GET`) to hosts on an operator-controlled allowlist whose DNS answers are public.
-- **The server never proxies media.** No request or response body from a media host is ever streamed back to the client. The endpoint returns a small, fixed-shape JSON object.
+1. `https:` scheme only, default port 443, no embedded credentials, length ≤ 2048.
+2. Hostname must match the server's `MEDIA_ALLOWED_HOSTS` allowlist (exact host or `*.subdomain` wildcard; IP literals, `localhost`, and `.local` names are rejected when parsing the allowlist).
+3. Every DNS answer for the hostname is resolved before any request and must be a public address; private, loopback, link-local, CGNAT, multicast, reserved, and unspecified ranges are rejected. Re-validation happens for every redirect target.
+4. Up to 3 redirects are followed manually. Each hop is re-validated (scheme, port, allowlist, DNS/public IP) before it is requested.
+5. The inspection request is `HEAD` (falling back to a one-byte ranged `GET` only when `HEAD` returns 405/501) with an 8-second timeout, `redirect: "manual"`, and no cookies.
+6. The response `Content-Type` must be an accepted media type and match the detected format (MP4/WebM/HLS/DASH). Plain HTML, JSON, or mismatched MIME types are rejected.
+7. The final verified URL — not the submitted URL — is what gets stored and later redirected to from `GET /api/videos/:id/stream`; that redirect also re-validates the stored URL against the current allowlist.
 
-Out of scope by policy: stream extraction, signature deciphering, DRM circumvention, traffic proxying or disguising, and automated downloading. YouTube links are supported only through YouTube's own embedded player; no YouTube stream URLs are extracted or proxied.
+Mux and Cloudflare Stream links are recognized by their documented URL shapes, converted to the provider's documented playback URL (`stream.mux.com/<playbackId>.m3u8`, `customer-*.cloudflarestream.com/<uid>/manifest/video.m3u8`), and then go through the same allowlist + inspection checks before being marked playable. S3/R2 links are recognized only under operator-configured public base URLs (`S3_PUBLIC_BASE_URL`, `R2_PUBLIC_BASE_URL`). If inspection fails, the request fails; no playback URL is invented or stored.
 
-## 2. Threat model and implemented controls
+Residual risk: DNS is checked before `fetch`, and Node resolves again when connecting. A hostname you allowlist that is controlled by an attacker could theoretically rebind between the check and the request. Only allowlist hosts you control or trust. Inspection never returns upstream response bodies to the client.
 
-| Threat | Control | Where |
-| --- | --- | --- |
-| `javascript:`, `data:`, `file:`, `blob:`, `http:` and other schemes | Protocol must be exactly `https:`; dangerous schemes are rejected before any parsing side effects or network calls | `src/lib/url-validation.ts` |
-| SSRF to loopback, private networks, cloud metadata (`169.254.169.254`), link-local, CGNAT, multicast, reserved ranges | Allowlist first, then hostname syntax check, then DNS resolution of **every** A/AAAA answer; any non-public answer rejects the whole hostname | `src/lib/url-validation.ts`, `src/lib/ssrf.ts`, `src/lib/inspect.ts` |
-| SSRF via URL tricks (credentials, custom ports, IPv6 brackets, IPv4-mapped IPv6, decimal/octal IPv4, trailing dots) | Credentials rejected; only default port 443; IP literals rejected; URL normalized through the WHATWG `URL` parser; IPv4-mapped IPv6 judged by the embedded IPv4 address | `src/lib/url-validation.ts`, `src/lib/ssrf.ts` |
-| Open redirect / redirect-based SSRF | `fetch` uses `redirect: "manual"`; at most 3 redirects; **each hop** is re-validated against the allowlist, protocol, port, public hostname rules, and DNS public-IP checks | `src/lib/inspect.ts` |
-| Unrestricted proxy | No route accepts a media URL to fetch and relay. The inspect endpoint discards any response body immediately (`response.body.cancel()`); HEAD fallback asks for `Range: bytes=0-0` | `src/lib/inspect.ts` |
-| Resource exhaustion via the inspect endpoint | POST + `application/json` only; 2 KB body limit enforced by header and actual byte count; 8-second total timeout; max 3 redirects; in-memory rate limit (default 30 requests/minute per client bucket) | `src/lib/api/inspect-handler.ts`, `src/lib/inspect.ts`, `src/app/api/media/inspect/route.ts` |
-| MIME spoofing / HTML injection through media links | Only `video/mp4`, `video/webm`, and HLS playlist MIME types are accepted. Media bytes are never served from this origin | `src/lib/media-format.ts`, `src/lib/inspect.ts` |
-| XSS through URL, error, or metadata strings | React escapes all rendered values; URLs are assigned only to `<video>`/hls.js after validation; no `dangerouslySetInnerHTML`, no `eval`, no inline user HTML | Components and `src/lib/playback-engine.ts` |
-| Clickjacking | `X-Frame-Options: DENY` and CSP `frame-ancestors 'none'` | `next.config.ts` |
-| MIME sniffing | `X-Content-Type-Options: nosniff` on all routes and API responses | `next.config.ts`, `src/lib/api/inspect-handler.ts` |
-| Referrer leakage | `Referrer-Policy: strict-origin-when-cross-origin` | `next.config.ts` |
-| Unwanted device permissions | `Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=()` | `next.config.ts` |
-| Cross-window attacks | `Cross-Origin-Opener-Policy: same-origin` | `next.config.ts` |
-| Script injection / data exfiltration via injected scripts | Production CSP restricts scripts/styles/images/fonts/media/connections/frames/workers; see the CSP note below | `next.config.ts` |
-| Third-party frame abuse | Only YouTube's embed origins are allowed in `frame-src`; the iframe URL is built from an 11-character video ID matched against a strict pattern, never from raw input; the frame is mounted only on an explicit user Play action | `next.config.ts`, `src/lib/youtube.ts`, `src/components/player-panel.tsx` |
-| Error-message information leaks | API errors return only a code and generic user-facing message. Internal exception details, IP addresses, and upstream URLs (other than the validated final media URL) are not returned | `src/lib/media-errors.ts`, `src/lib/api/inspect-handler.ts` |
-| Secret exposure | No server secrets are needed or read beyond the public allowlist and rate-limit settings. There are no analytics keys, tokens, or `.env` files in the repository | `.gitignore`, `.env.example` |
-| Resource leaks on the client | hls.js instances are unbound and destroyed on switch/unmount; all engine-owned `<video>` listeners and timers are removed | `src/lib/playback-engine.ts` |
+## Upload validation (`server/src/videos/`)
 
-### 2.1 URL validation rules
+- `upload` and `subtitle` multipart fields only (Multer disk storage into `UPLOAD_TEMP_DIR`), with field-count and body-size limits; total file size is capped again by `MAX_UPLOAD_BYTES`.
+- Declared extension/MIME must be one of MP4/MOV/M4V/WebM/MKV; MIME must be consistent with the extension.
+- Magic bytes are sniffed after upload (`ftyp` for ISO-BMFF, EBML header for WebM/Matroska). A renamed text/executable file is rejected even if the extension is `.mp4`.
+- Real decoding is done by `ffprobe`; a file without a video stream or with unreadable duration is rejected. Duration above `MAX_DURATION_SECONDS` is rejected before transcoding.
+- Subtitles must be UTF-8 WebVTT (`WEBVTT` header, no NUL/binary bytes), ≤ `MAX_SUBTITLE_BYTES`, with a safe BCP-47-like language tag. Stored under a key derived from the sanitized language, served as `text/vtt`.
+- Titles are control-character-stripped and capped at 140 chars.
+- Temp files are always deleted (success or failure). On any processing failure, partial HLS/DASH/poster outputs and the source object are removed.
 
-A URL passes only when all of these are true:
+## FFmpeg/FFprobe execution
 
-1. Input is non-empty and at most 2048 characters, with no literal whitespace or control characters.
-2. It parses with the WHATWG `URL` parser.
-3. Scheme is exactly `https:`.
-4. Effective port is 443 (the parser normalizes `:443` away, so any remaining non-empty port is rejected).
-5. No username or password is present.
-6. Hostname is a public-looking domain name:
-   - at least two labels, each 1–63 characters of `[a-z0-9-]` without leading/trailing hyphens;
-   - not an IPv4/IPv6 literal (including IPv6 bracket form);
-   - not `localhost`, `*.localhost`, `*.local`, `*.internal`, `*.home.arpa`, `*.lan`, or `*.localdomain`;
-   - numeric-only TLD rejected.
-7. Hostname matches the configured allowlist:
-   - exact entry `media.example.com` matches only that host;
-   - wildcard `*.example.com` matches subdomains only, never `example.com` itself or lookalikes such as `example.com.evil.net`.
-8. The last path extension is not on the early-reject list of known non-supported media/document types (`mkv`, `mov`, `avi`, `html`, `zip`, etc.). Unknown or missing extensions are permitted so the server MIME check can decide.
+- Binaries are spawned with `child_process.spawn` and an **argument array** — no shell, no string interpolation of user input into a command line.
+- Input is always a local file downloaded from our own storage; remote URLs are never passed to FFmpeg.
+- Encoder parameters, codecs, filters, and segment names are fixed in code. Only the source dimensions, FPS presence, and measured duration (from `ffprobe`) influence arguments, and numbers are validated/clamped.
+- `-nostdin` is passed, stdout/stderr are captured (stderr bounded), a timeout scales with duration and kills the process, and `windowsHide: true` is set. DASH segments are written relative to a dedicated per-job working directory.
+- Renditions come from fixed presets (360p–1080p), never larger than the source height.
 
-Fragments are removed from the canonical URL. Query strings are preserved (they often carry signed-URL tokens).
+## Streaming routes (`GET /api/videos/:id/stream...`)
 
-The client uses the same validation for instant feedback, but **the server always repeats every check** and never trusts client-side validation.
+- Uploaded HLS master/media playlists are rewritten server-side: every URI is replaced with `/api/videos/:id/stream/hls/<rendition>/<segment>`. External URLs, traversal paths, and names that do not match `^[A-Za-z0-9._-]+\.(ts|m4s)$` are dropped, and the rendition name must match the stored rendition list. Client-supplied segment names are validated with the same rules before any storage lookup.
+- Storage keys are generated by the server (`videos/<uuid>/...`). The local adapter additionally resolves keys under `STORAGE_LOCAL_DIR` and rejects anything escaping that root.
+- With local storage and no CDN, segments are served with range support and `Content-Type` from the extension; with S3/R2, the API issues short-lived presigned `302` redirects (600 s). If `CDN_BASE_URL` or a public bucket URL is configured, playlists/segments redirect to the CDN instead so the API is out of the media path.
+- Poster and subtitle routes accept only the video UUID; there is no file-path parameter.
 
-### 2.2 Public IP classification
+## API hardening
 
-`isPublicIp()` treats the following as non-public (rejected):
+- Global validation with shared Zod schemas; video IDs are checked against a UUID pattern before querying (non-UUIDs → 404).
+- Errors are returned as `{ ok: false, error: { code, message } }`; unexpected errors are logged server-side and returned as generic `INTERNAL_ERROR`.
+- Rate limits (Redis fixed-window counter, in-memory fallback if Redis is down): `resolve` 30/min and `upload` 10/min and a default bucket per IP (`RATE_LIMIT_*`, window default 60 s). Set `TRUST_PROXY=true` only behind a proxy you control so client IPs come from `X-Forwarded-For`. `Retry-After` and `X-RateLimit-*` headers are set.
+- CORS allows only the configured `WEB_ORIGIN` with `GET, POST, OPTIONS` and a small header allowlist.
+- Helmet sets `X-Content-Type-Options`, `Referrer-Policy: no-referrer`, `Cross-Origin-Resource-Policy: cross-origin` (needed for media redirects), HSTS in production, and disables `X-Powered-By`. Swagger can be turned off with `SWAGGER_ENABLED=false`.
+- Request timeouts: HTTP server allows long uploads (30 min), headers 60 s; inspection fetches 8 s; YouTube metadata fetches 6 s.
+- Next.js sends CSP (`default-src 'self'`, `frame-src 'none'`, `object-src 'none'`, `frame-ancestors 'none'`, `media-src 'self' https: blob:`), `X-Frame-Options: DENY`, `nosniff`, and a restrictive `Permissions-Policy`. `'unsafe-inline'` is present for scripts/styles only because Next.js hydration requires it.
 
-- IPv4: `0.0.0.0/8`, `10.0.0.0/8`, `100.64.0.0/10`, `127.0.0.0/8`, `169.254.0.0/16`, `172.16.0.0/12`, `192.0.0.0/24`, `192.0.2.0/24`, `192.88.99.0/24`, `192.168.0.0/16`, `198.18.0.0/15`, `198.51.100.0/24`, `203.0.113.0/24`, `224.0.0.0/4`, `240.0.0.0/4`, and malformed or leading-zero octets.
-- IPv6: everything outside global unicast `2000::/3` (so `::`, `::1`, `fc00::/7`, `fe80::/10`, `ff00::/8`, etc. are rejected), documentation `2001:db8::/32` and `3fff::/20`, Teredo `2001::/32`, 6to4 `2002::/16`, and malformed addresses.
-- IPv4-mapped IPv6 (`::ffff:a.b.c.d`) is unwrapped and judged by the IPv4 rules. A hostname resolving to any blocked address is rejected as a whole.
+## Secrets and deployment
 
-### 2.3 Redirect handling
+- `.env` files are gitignored; only `.env.example` files are tracked. Never commit `DATABASE_URL` credentials, S3/R2 keys, or `YOUTUBE_API_KEY`.
+- Use least-privilege bucket credentials (read/write only the media prefix if possible). Presigned URLs are generated with the same credentials; if you front the bucket with a CDN, do not expose bucket listing.
+- Run behind HTTPS-terminating reverse proxy or load balancer; keep the API port internal if possible so only the Next.js server reaches it.
+- Redis has no auth by default in the compose file; bind it to the internal network or enable `requirepass`/TLS and use `rediss://` in `REDIS_URL` for production.
+- Optional DASH output is off by default (`ENABLE_DASH=false`); uploaded DASH assets are single-rendition (highest HLS rendition), not a full adaptive ladder.
 
-`inspectMediaUrl()` does not use automatic redirect following:
+## Known limitations / out of scope
 
-- `fetch(..., { redirect: "manual" })` is used.
-- A `Location` header is resolved against the current URL.
-- The new URL must pass the same allowlist, protocol, port, credential, and hostname checks.
-- DNS is resolved and checked again for the new host.
-- At most **3** redirects are followed; a fourth redirect fails.
-- Redirects without `Location` are treated as `MEDIA_UNAVAILABLE`.
-- `http://` redirect targets fail as `UNSUPPORTED_PROTOCOL`; redirects to IP literals or hosts resolving privately fail as `UNSAFE_TARGET` or `UPSTREAM_UNREACHABLE`.
-
-### 2.4 Metadata inspection behavior
-
-- Total timeout for the entire check (DNS + redirects + fallback): **8 seconds** (`AbortController`).
-- Method: `HEAD`. If the upstream answers `405` or `501`, the check retries with `GET` and `Range: bytes=0-0` + `Accept-Encoding: identity`.
-- Every received body is cancelled immediately and never read or forwarded. For a compliant server, the fallback transfers at most one byte; for a non-compliant server that ignores `Range`, the connection is cancelled as soon as headers arrive.
-- Accepted response MIME types (parameters such as `; codecs=...` stripped, lower-cased):
-  - `video/mp4` → `mp4`
-  - `video/webm` → `webm`
-  - `application/vnd.apple.mpegurl`, `application/x-mpegurl`, `application/mpegurl`, `audio/mpegurl`, `audio/x-mpegurl` → `hls`
-- The MIME type is authoritative; a mismatched extension does not change the playback mode. Missing or unrecognized MIME types are rejected as `UNSUPPORTED_FORMAT`.
-- `Content-Length` is parsed only as a non-negative safe integer and is reported as `null` for HLS (where it would describe the playlist, not the video).
-- Upstream HTTP mapping:
-  - `401`, `403`, `410` → `LINK_EXPIRED`
-  - `404` → `MEDIA_NOT_FOUND`
-  - `504` → `UPSTREAM_TIMEOUT`
-  - `408`, `429`, `5xx`, other `4xx` → `MEDIA_UNAVAILABLE` (or `UPSTREAM_TIMEOUT` for 504)
-  - timeout/abort → `UPSTREAM_TIMEOUT`
-  - DNS/network failure → `UPSTREAM_UNREACHABLE`
-- Success responses are limited to the fields shown in the README; no upstream headers are echoed except normalized MIME, length, range advertisement, and the validated canonical URLs.
-
-### 2.5 Request handler and rate limiting
-
-`src/lib/api/inspect-handler.ts` enforces:
-
-- `POST` only (other methods receive `405` and `Allow: POST`).
-- `Content-Type` must be `application/json` (parameters allowed); otherwise `415`.
-- `Content-Length` greater than 2048 bytes → `413`, and the actual UTF-8 byte length is checked again after reading.
-- Invalid JSON, non-object JSON, or a missing/non-string `url` → `400`.
-- A fixed-window limiter keyed by the first `X-Forwarded-For` entry, else `X-Real-IP`, else `"anonymous"`. Over the limit → `429` with `Retry-After` and `X-RateLimit-Remaining: 0`.
-- Unexpected exceptions → `500 INTERNAL_ERROR` with no internal details.
-- Every response carries `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`.
-
-The limiter is an in-memory `Map` with a hard cap on tracked buckets so an attacker cannot grow memory without bound. It is **per server process**. See section 5.
-
-### 2.6 Browser security
-
-- **No inline user content**: all values are rendered through React text nodes. There is no HTML injection sink.
-- **Media URLs**: the `<video>` element receives either the validated final media URL or an MSE `blob:` URL created by hls.js. It never receives raw user input.
-- **Fullscreen**: only the player card (or the video element on older iOS) is fullscreened, on a direct user action.
-- **Clipboard**: the Paste button uses `navigator.clipboard.readText()` only in a secure context and only after a user click; failures show a clear message and fall back to manual pasting.
-- **Local storage**: only two keys, both optional and readable/writable only from this origin:
-  - `youtube-lite:preferences:v1` — boolean preferences;
-  - `youtube-lite:last-link:v1` — present only when the user enables "Remember my last link"; cleared when disabled.
-  - Corrupt JSON or blocked storage never throws into the UI.
-- **No analytics, ads, trackers, service workers, or third-party scripts of our own.** Fonts are self-hosted by `next/font`. The only third-party content is YouTube's official embed, loaded in a cross-origin iframe only after the user presses Play on a YouTube link; it may set cookies and collect playback data under Google's policies.
-- **YouTube metadata (oEmbed)**: after a valid 11-character video ID is parsed, the browser may request `https://www.youtube.com/oembed?url=…&format=json` directly (not through this site's server) to display the video title and channel. The response is parsed as JSON; only `title` (capped at 200 chars) and `author_name` (capped at 100 chars) are kept and rendered as React text nodes. A failure, timeout, or missing title never blocks playback. An in-flight request is aborted when the user loads another source or leaves the page.
-- **No autoplay on page load.** Playback only starts after an explicit user action (Play button, sample chip, native play, or Try again). If the browser blocks programmatic `play()` after the async metadata check, the engine treats it as "Ready" rather than an error, and native controls remain available.
-
-#### Content Security Policy
-
-In production builds the app sends:
-
-```text
-default-src 'self';
-script-src 'self' 'unsafe-inline';
-style-src 'self' 'unsafe-inline';
-img-src 'self' data: blob:;
-font-src 'self' data:;
-media-src 'self' https: blob:;
-connect-src 'self' https:;
-frame-src https://www.youtube-nocookie.com https://www.youtube.com;
-worker-src 'self' blob:;
-frame-ancestors 'none';
-base-uri 'self';
-form-action 'self';
-object-src 'none';
-upgrade-insecure-requests
-```
-
-Notes:
-
-- `'unsafe-inline'` is required by Next.js App Router inline hydration scripts and inline style attributes produced by React/Radix. This CSP still blocks third-party script origins, framing, plugins, base-tag hijacking, and form exfiltration. A nonce-based CSP would require middleware and dynamic rendering of every response; it is a reasonable future hardening step.
-- `media-src https:` and `connect-src https:` are broad because any allowlisted media host may be chosen at runtime. The allowlist is enforced by the app and the inspect API; the CSP is not the domain allowlist. `blob:` is needed for hls.js MediaSource and worker usage.
-- `frame-src` allows only YouTube's privacy-enhanced embed host (`www.youtube-nocookie.com`) and `www.youtube.com`. Everything else remains blocked from framing, and the page itself still cannot be framed by others (`frame-ancestors 'none'`, `X-Frame-Options: DENY`).
-- Development builds do not send CSP because HMR/eval would be blocked.
-- `Strict-Transport-Security` is intentionally left to the hosting provider or reverse proxy (it is not sent on localhost during production-mode testing). Enable HSTS at your TLS terminator.
-
-## 3. Data flow and privacy
-
-1. The page server receives a request and renders the shell with the current public allowlist. No cookies or tracking identifiers are set by the app.
-2. On Play, the browser sends the URL to the same-origin inspect endpoint. The server contacts the media host with a `HEAD` (or ranged `GET`) request and sees general request metadata. Standard server/host access logs may record IP addresses and timestamps; that is a deployment choice.
-3. Playback requests go **directly from the browser to the media host**. The media host can see the user's IP address, user agent, and any tokens in the URL, exactly as if the user opened the media URL directly.
-4. The inspect endpoint never sees or relays media bytes. No media is stored, transcoded, or cached by YouTube Lite.
-5. For a **YouTube link**, no request is made to this site's server at all: the browser parses the video ID locally, loads YouTube's embedded player from `www.youtube-nocookie.com` inside the player, and separately contacts `www.youtube.com/oembed` for the title/channel. From that point Google/YouTube can see the user's IP address and set cookies or collect playback data under its own policies; the app does not control or receive that data.
-
-If you deploy this publicly, update the footer or add a privacy notice that matches your own logging and hosting practices.
-
-## 4. Operator responsibilities
-
-- **Curate the allowlist.** Only add hosts you operate or trust. A wildcard such as `*.example.com` delegates trust to every subdomain.
-- **Use HTTPS everywhere.** Terminate TLS with HSTS at your proxy or platform. All allowlisted media must also be HTTPS.
-- **Keep the Node runtime.** The inspect route relies on `node:dns/promises`; do not move it to an edge-only runtime without replacing the DNS/public-IP checks.
-- **Add edge rate limiting** for multi-instance deployments. The built-in limiter is a per-process safety net, not a distributed rate limiter.
-- **Consider egress controls.** For high-assurance environments, restrict outbound traffic from the app to TCP 443 and, if possible, to expected media-host IP ranges. This mitigates DNS rebinding and unrelated SSRF classes beyond the app-level checks.
-- **Do not add a generic proxy route** to "fix" CORS or hotlink errors. CORS is the media host's access-control decision. The correct response is an explanatory error or choosing a host that permits embedding.
-- **Rotate signed URLs** as you would any bearer credential. If "Remember my last link" is enabled by a user, that URL is stored in their browser's local storage. Do not put long-lived secrets in media URLs.
-- **Monitor dependencies** (`npm audit`, Dependabot/Renovate) and rebuild when Next.js or hls.js releases security fixes.
-- **Do not remove the allowlist or SSRF checks** when changing the inspect handler. The handler has dedicated tests for these boundaries.
-
-## 5. Known limitations and residual risks
-
-| Topic | Detail | Mitigation / guidance |
-| --- | --- | --- |
-| DNS rebinding (TOCTOU) | The server resolves a hostname to verify public IPs, then calls `fetch()`, which resolves again. A hostname controlled by an attacker with a very short TTL could return a public IP to the check and a private IP to the fetch. | Only allowlist domains you control; add platform egress firewall rules; resolve-and-pin via a custom dispatcher if your threat model requires stronger guarantees. |
-| In-memory rate limit | Each server process keeps its own counters; serverless instances multiply the effective limit. | Add rate limiting at the CDN/WAF/reverse proxy; configure `INSPECT_RATE_LIMIT` and `INSPECT_RATE_WINDOW_MS` as a secondary guard. |
-| Forwarded-header spoofing | `X-Forwarded-For` is trusted for bucket selection so the app works behind proxies. A client talking directly to the app can spoof it to change buckets. | Run behind a proxy that overwrites forwarded headers, or adjust `clientKey()` to your topology. |
-| CSP `'unsafe-inline'` in `script-src` | Required for Next.js inline hydration scripts without nonce plumbing. It weakens CSP's XSS defense-in-depth. | Keep React escaping, add nonce-based CSP with middleware if you need stronger protection. |
-| Allowlisted host is malicious | The server only performs HEAD/1-byte requests, but a trusted host could serve misleading MIME types or content. | Only allowlist trusted hosts; playback remains sandboxed in the browser's media stack. |
-| MIME check is header-based | The inspect endpoint trusts the upstream `Content-Type`. A server can claim `video/mp4` for non-video content; playback then fails safely (`PLAYBACK_BLOCKED`/decode error). | No media bytes are executed or relayed. |
-| Opaque native media errors | For progressive/native HLS playback, browsers do not expose whether a failure was CORS, hotlink protection, expiry, or a codec issue. | The UI gives an honest combined message; HLS.js failures are classified more precisely (HTTP status, codec, DRM, CORS/network). |
-| HLS with CORS | hls.js needs CORS on the manifest, variant playlists, and segments. Native HLS does not. | Choose CORS-enabled hosts; failures show `CORS_RESTRICTED` when hls.js reports status 0. |
-| DRM / encrypted streams | EME key-system errors are reported as `DRM_UNSUPPORTED`. No DRM is circumvented. | Use clear, unencrypted streams that you are authorized to distribute. |
-| YouTube embed is third-party content | Playback, ads, cookies, quality, and availability (embedding disabled, age/region restrictions, private/removed videos) are controlled by YouTube, not by this app. | Disclose the embed in your privacy notice (the default footer does); do not claim the site sets no third-party cookies when YouTube playback is used. |
-| Very old browsers | Next.js 16 targets modern evergreen engines; features degrade on older Chromium. | See the browser support document; test on the fleet you care about. |
-| Public endpoint abuse | Anyone can call the inspect endpoint for allowlisted hosts (bounded by rate limit and 8 s timeout). | Front with a WAF/CDN rate limit and monitor traffic. |
-
-## 6. Security checklist before going live
-
-- [ ] `MEDIA_ALLOWED_HOSTS` lists only hosts you operate or are authorized to use; demo hosts removed.
-- [ ] TLS enabled with HSTS at the proxy/platform.
-- [ ] Edge/WAF rate limiting enabled for `/api/media/inspect` (in addition to the in-memory limiter).
-- [ ] `/api/media/inspect` runs on the Node.js runtime.
-- [ ] Outbound egress restricted if your environment supports it.
-- [ ] Security headers verified on `/` and `/api/media/inspect` (CSP in production, `nosniff`, `X-Frame-Options: DENY`).
-- [ ] `npm run check` passes on the release commit.
-- [ ] No `.env` or secrets committed.
-- [ ] Privacy notice/footer matches your logging and hosting setup.
-
-## 7. Reporting
-
-Report suspected vulnerabilities privately to the repository owner or maintainer rather than opening a public issue with exploit details. Include the affected version, reproduction steps, and impact.
+- No authentication, per-user ownership, or deletion UI. Anyone who can reach the API can resolve links and upload within rate limits (set network/proxy-level access controls or add auth before public multi-tenant use).
+- Failed uploads keep their DB row with status `FAILED` and error message (no retry UI or cleanup job yet). Successful uploads delete the original source unless `KEEP_SOURCE=true`.
+- The rate limiter is per-process when Redis is unavailable; when Redis is up it is shared but fixed-window (bursty at window edges).
+- `GET /api/videos` lists every ready/processing/failed upload publicly by design; resolved links are not listed.
+- Video "privacy" relies solely on UUID unguessability; sharing the API origin exposes `GET /api/videos/:id` to anyone with the ID.
+- Inspection of hosted/direct URLs trusts the remote host's `Content-Type` and status headers. Playback itself still depends on the browser being able to fetch the host (CORS for hls.js/dash.js), which the server cannot verify without loading media.
+- Full-stack behavior against real PostgreSQL/Redis/Docker was not executed in the development environment where this was built (none were installed); those paths are covered by code, unit/HTTP tests with fakes, real FFmpeg integration tests, and Playwright UI tests with mocked API responses. See `docs/IMPLEMENTATION_REPORT.md`.

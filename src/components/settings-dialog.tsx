@@ -17,7 +17,7 @@ interface SettingsDialogProps {
   onOpenChange: (open: boolean) => void;
   preferences: Preferences;
   onPreferencesChange: (preferences: Preferences) => void;
-  allowedHosts: readonly string[];
+  allowedHosts?: readonly string[];
 }
 
 interface SettingRowProps {
@@ -63,8 +63,8 @@ export function SettingsDialog({ open, onOpenChange, preferences, onPreferencesC
         <div className="divide-y divide-border border-y border-border">
           <SettingRow
             id="pref-data-saver"
-            title="Data saver for HLS"
-            description="Caps automatic quality to the size of the player, so slower tablets and connections download less."
+            title="Data saver for adaptive streams"
+            description="Caps automatic HLS quality to the size of the player, so slower tablets and connections download less."
             checked={preferences.dataSaver}
             onCheckedChange={(checked) => onPreferencesChange({ ...preferences, dataSaver: checked })}
           />
@@ -77,8 +77,12 @@ export function SettingsDialog({ open, onOpenChange, preferences, onPreferencesC
           />
         </div>
 
-        <section aria-labelledby="allowed-hosts-heading" className="rounded-xl border border-border bg-background/50 p-4">
-          <div className="flex items-center justify-between gap-3">
+        {allowedHosts && (
+          <section
+            aria-labelledby="allowed-hosts-heading"
+            className="rounded-xl border border-border bg-background/50 p-4"
+          >
+            <div className="flex items-center justify-between gap-3">
             <h3 id="allowed-hosts-heading" className="font-mono text-[10px] font-medium uppercase tracking-[0.18em] text-muted-foreground">
               Enabled media hosts
             </h3>
@@ -106,10 +110,12 @@ export function SettingsDialog({ open, onOpenChange, preferences, onPreferencesC
           )}
 
           <p className="mt-3 text-xs leading-relaxed text-muted-foreground">
-            Only direct media links from these hosts are accepted. YouTube links play in the embedded player and
-            don&apos;t need a host entry. The list is controlled by the site operator.
+            Direct media links are accepted only from these hosts; uploads do not need an entry. YouTube links never
+            play here &mdash; they return public metadata through an official API. The list is controlled by the site
+            operator.
           </p>
         </section>
+        )}
 
         <div className="flex items-center justify-between gap-3">
           <p className="inline-flex items-center gap-1.5 text-[11px] leading-snug text-muted-foreground">

@@ -1,35 +1,36 @@
 "use client";
 
-import { useEffect, useState, type ReactNode, type RefObject } from "react";
-import { ChevronDown, Maximize2, Minimize2, Play, RotateCw, TriangleAlert } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import {
+  MediaCaptionsButton,
+  MediaControlBar,
+  MediaController,
+  MediaFullscreenButton,
+  MediaMuteButton,
+  MediaPipButton,
+  MediaPlaybackRateButton,
+  MediaPlayButton,
+  MediaTimeDisplay,
+  MediaTimeRange,
+  MediaVolumeRange,
+} from "media-chrome/react";
+import { ChevronDown, RotateCw, TriangleAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import type { VideoDto } from "@/lib/contracts";
 import { FORMAT_LABEL, formatBytes, formatDuration, formatResolution } from "@/lib/media-format";
-import type { ErrorCopy } from "@/lib/media-errors";
-import type { MediaMetadata } from "@/lib/inspect";
-import type { PlaybackMode, PlaybackPhase, QualityLevel, QualitySelection, TimeInfo } from "@/lib/playback-engine";
+import { getErrorCopy, type ErrorCopy } from "@/lib/media-errors";
+import {
+  createPlaybackEngine,
+  type PlaybackEngine,
+  type PlaybackMode,
+  type PlaybackPhase,
+  type QualityLevel,
+  type QualitySelection,
+  type TimeInfo,
+} from "@/lib/playback-engine";
 import { cn } from "@/lib/utils";
-import { buildYouTubeEmbedUrl, type YouTubeTarget } from "@/lib/youtube";
-import type { YouTubeMetadata } from "@/lib/youtube-metadata";
 
-export const PLAYBACK_SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2] as const;
-
-interface PlayerPanelProps {
-  shellRef: RefObject<HTMLDivElement | null>;
-  videoRef: RefObject<HTMLVideoElement | null>;
-  media: MediaMetadata | null;
-  youtube: (YouTubeTarget & { nonce: number }) | null;
-  youtubeMeta: YouTubeMetadata | null;
-  phase: PlaybackPhase;
-  error: ErrorCopy | null;
-  levels: readonly QualityLevel[];
-  quality: QualitySelection;
-  mode: PlaybackMode | null;
-  timeInfo: TimeInfo;
-  speed: number;
-  onSpeedChange: (speed: number) => void;
-  onQualityChange: (quality: QualitySelection) => void;
-  onRetry: () => void;
-}
+const EMPTY_INFO: TimeInfo = { width: null, height: null, duration: null, isLive: false };
 
 const STATUS_META: Record<PlaybackPhase, { label: string; dot: string }> = {
   idle: { label: "Idle", dot: "bg-white/25" },
@@ -42,13 +43,10 @@ const STATUS_META: Record<PlaybackPhase, { label: string; dot: string }> = {
   error: { label: "Error", dot: "bg-danger" },
 };
 
-function formatSpeedLabel(speed: number): string {
-  return `${speed}×`;
-}
-
 function modeDescription(mode: PlaybackMode | null): string | null {
   if (mode === "hls.js") return "HLS via hls.js";
   if (mode === "native-hls") return "HLS via browser";
+  if (mode === "dash.js") return "DASH via dash.js";
   if (mode === "progressive") return "Progressive HTTP";
   return null;
 }
@@ -70,223 +68,143 @@ function statusDetail(phase: PlaybackPhase, mode: PlaybackMode | null): string {
     case "error":
       return "Playback stopped";
     default:
-      return "Awaiting a link";
+      return modeDescription(mode) ?? "Ready";
   }
 }
 
-interface ToolbarSelectProps {
-  id: string;
-  label: string;
-  value: string;
-  onChange: (value: string) => void;
-  disabled: boolean;
-  title?: string;
-  children: ReactNode;
-}
+export function PlayerPanel({ video, dataSaver }: { video: VideoDto; dataSaver: boolean }) {
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const engineRef = useRef<PlaybackEngine | null>(null);
+  const [phase, setPhase] = useState<PlaybackPhase>("loading");
+  const [error, setError] = useState<ErrorCopy | null>(null);
+  const [levels, setLevels] = useState<QualityLevel[]>([]);
+  const [quality, setQuality] = useState<QualitySelection>("auto");
+  const [mode, setMode] = useState<PlaybackMode | null>(null);
+  const [timeInfo, setTimeInfo] = useState<TimeInfo>(EMPTY_INFO);
 
-function ToolbarSelect({ id, label, value, onChange, disabled, title, children }: ToolbarSelectProps) {
-  return (
-    <label
-      htmlFor={id}
-      title={title}
-      className={cn(
-        "inline-flex h-11 items-center gap-2 rounded-xl border border-border bg-white/[0.025] px-3 transition-colors focus-within:border-primary/55 focus-within:ring-2 focus-within:ring-primary/20",
-        disabled ? "opacity-55" : "cursor-pointer hover:border-border-strong",
-      )}
-    >
-      <span className="font-mono text-[9px] font-medium uppercase tracking-[0.16em] text-muted-foreground">{label}</span>
-      <span className="relative inline-flex items-center">
-        <select
-          id={id}
-          value={value}
-          onChange={(event) => onChange(event.target.value)}
-          disabled={disabled}
-          className={cn(
-            "h-10 appearance-none bg-transparent pl-0 pr-5 text-xs font-semibold text-foreground outline-none",
-            disabled ? "cursor-not-allowed" : "cursor-pointer",
-          )}
-        >
-          {children}
-        </select>
-        <ChevronDown className="pointer-events-none absolute right-0 size-3.5 text-muted-foreground" aria-hidden="true" />
-      </span>
-    </label>
-  );
-}
+  // One engine for the life of this panel; loading a new source reuses the <video>.
+  useEffect(() => {
+    const element = videoRef.current;
+    if (!element) return;
 
-export function PlayerPanel({
-  shellRef,
-  videoRef,
-  media,
-  youtube,
-  youtubeMeta,
-  phase,
-  error,
-  levels,
-  quality,
-  mode,
-  timeInfo,
-  speed,
-  onSpeedChange,
-  onQualityChange,
-  onRetry,
-}: PlayerPanelProps) {
-  const [isFullscreen, setIsFullscreen] = useState(false);
+    const engine = createPlaybackEngine({
+      video: element,
+      loadHls: async () => (await import("hls.js")).default,
+      loadDash: async () => await import("dashjs"),
+      callbacks: {
+        onPhase: (nextPhase) => {
+          setPhase(nextPhase);
+          if (nextPhase === "loading") setError(null);
+        },
+        onError: (failure) => setError(getErrorCopy(failure.code)),
+        onQualities: (nextLevels, selected) => {
+          setLevels(nextLevels);
+          setQuality(selected);
+        },
+        onMode: (nextMode) => setMode(nextMode),
+        onTimeInfo: (info) => setTimeInfo(info),
+      },
+    });
+    engineRef.current = engine;
+
+    return () => {
+      engine.destroy();
+      engineRef.current = null;
+    };
+  }, []);
+
+  const playback = video.playback;
+  const playbackUrl = playback.playable ? playback.url : null;
+  const playbackFormat = playback.playable ? playback.format : null;
+  const playbackMime = playback.playable ? playback.mimeType : null;
 
   useEffect(() => {
-    const update = () => {
-      const shell = shellRef.current;
-      const active = document.fullscreenElement;
-      setIsFullscreen(Boolean(shell && active && (active === shell || shell.contains(active))));
-    };
-    document.addEventListener("fullscreenchange", update);
-    return () => document.removeEventListener("fullscreenchange", update);
-  }, [shellRef]);
-
-  async function toggleFullscreen() {
-    const shell = shellRef.current;
-    const video = videoRef.current;
-    if (!shell || !video) return;
-    try {
-      if (document.fullscreenElement) {
-        await document.exitFullscreen();
-        return;
-      }
-      if (typeof shell.requestFullscreen === "function") {
-        await shell.requestFullscreen();
-        return;
-      }
-      // Older iOS Safari only allows fullscreening the video element itself.
-      const webkitVideo = video as HTMLVideoElement & { webkitEnterFullscreen?: () => void };
-      webkitVideo.webkitEnterFullscreen?.();
-    } catch {
-      // Fullscreen can be blocked by policy or gesture rules; native controls remain available.
+    const engine = engineRef.current;
+    if (!engine) return;
+    if (!playbackUrl || !playbackFormat) {
+      engine.clear();
+      return;
     }
+    void engine.load({ url: playbackUrl, format: playbackFormat, mimeType: playbackMime ?? undefined }, { dataSaver });
+  }, [playbackUrl, playbackFormat, playbackMime, dataSaver]);
+
+  function handleRetry() {
+    const engine = engineRef.current;
+    if (!engine || !playbackUrl || !playbackFormat) return;
+    setError(null);
+    void engine.load({ url: playbackUrl, format: playbackFormat, mimeType: playbackMime ?? undefined }, { dataSaver });
   }
 
   const sortedLevels = [...levels].sort(
     (a, b) => (b.height ?? 0) - (a.height ?? 0) || (b.bitrate ?? 0) - (a.bitrate ?? 0),
   );
-  const isYouTube = youtube !== null;
-  const showEmpty = !isYouTube && media === null && error === null;
-  const showLoading = !isYouTube && media !== null && error === null && phase === "loading";
-  const showBuffering = !isYouTube && media !== null && error === null && phase === "buffering";
-
-  const formatValue = media ? FORMAT_LABEL[media.format] : "—";
-  const formatSub = !media
-    ? "No source"
-    : media.format === "hls"
-      ? "Adaptive playlist"
-      : media.sizeBytes !== null
-        ? formatBytes(media.sizeBytes)
-        : "Direct file";
-
-  const resolution = formatResolution(timeInfo.width, timeInfo.height);
-  const resolutionSub = !media
-    ? "No source"
-    : resolution
-      ? "Current frame"
-      : phase === "loading" || phase === "buffering"
-        ? "Measuring…"
-        : "Unavailable";
-
-  const durationValue = !media ? "—" : timeInfo.isLive ? "Live" : formatDuration(timeInfo.duration);
-  const durationSub = !media
-    ? "No source"
-    : timeInfo.isLive
-      ? "Live stream"
-      : timeInfo.duration !== null
-        ? "Total length"
-        : phase === "loading" || phase === "buffering"
-          ? "Measuring…"
-          : "Unavailable";
-
   const status = STATUS_META[phase] ?? STATUS_META.idle;
-  const qualitySelectDisabled = !media || sortedLevels.length === 0;
+  const isBusy = phase === "loading";
 
-  const cells: Array<{ label: string; value: ReactNode; sub: string }> = isYouTube
-    ? [
-        { label: "Format", value: "YouTube", sub: "Official embed" },
-        { label: "Resolution", value: "Auto", sub: "Chosen by YouTube" },
-        { label: "Duration", value: "—", sub: "Shown in player" },
-        {
-          label: "Playback",
-          value: (
-            <span className="inline-flex items-center gap-2">
-              <span className="size-1.5 shrink-0 rounded-full bg-primary" aria-hidden="true" />
-              Embedded
-            </span>
-          ),
-          sub: "YouTube player",
-        },
-      ]
-    : [
-        { label: "Format", value: formatValue, sub: formatSub },
-        { label: "Resolution", value: resolution ?? "—", sub: resolutionSub },
-        { label: "Duration", value: durationValue, sub: durationSub },
-        {
-          label: "Playback",
-          value: (
-            <span className="inline-flex items-center gap-2">
-              <span className={cn("size-1.5 shrink-0 rounded-full", status.dot)} aria-hidden="true" />
-              {status.label}
-            </span>
-          ),
-          sub: statusDetail(phase, mode),
-        },
-      ];
+  const formatValue = playbackFormat ? FORMAT_LABEL[playbackFormat] : "—";
+  const formatSub = playbackFormat === "hls" || playbackFormat === "dash" ? "Adaptive manifest" : "Direct file";
+  const resolution = formatResolution(timeInfo.width, timeInfo.height);
+  const resolutionSub = resolution
+    ? "Current frame"
+    : phase === "loading" || phase === "buffering"
+      ? "Measuring…"
+      : "Unavailable";
+  const durationSource = timeInfo.duration ?? video.durationSeconds;
+  const durationValue = timeInfo.isLive ? "Live" : formatDuration(durationSource);
+  const durationSub = timeInfo.isLive ? "Live stream" : durationSource !== null ? "Total length" : "Unavailable";
+
+  const cells: Array<{ label: string; value: string; sub: string }> = [
+    { label: "Format", value: formatValue, sub: formatSub },
+    { label: "Resolution", value: resolution ?? "—", sub: resolutionSub },
+    { label: "Duration", value: durationValue, sub: durationSub },
+    { label: "Playback", value: status.label, sub: statusDetail(phase, mode) },
+  ];
 
   return (
     <section
-      ref={shellRef}
       aria-label="Video player"
-      className="player-shell scroll-mt-4 overflow-hidden rounded-2xl border border-border-strong bg-[#08080b] shadow-[0_30px_80px_-40px_rgba(0,0,0,0.95)]"
+      className="player-shell overflow-hidden rounded-2xl border border-border-strong bg-[#08080b] shadow-[0_30px_80px_-40px_rgba(0,0,0,0.95)]"
     >
       <div className="player-stage relative aspect-video w-full overflow-hidden bg-black">
-        <video
-          ref={videoRef}
-          className="absolute inset-0 h-full w-full bg-black object-contain"
-          controls={!isYouTube && media !== null && error === null}
-          playsInline
-          preload="metadata"
-          aria-label={media ? "Video playback" : "Video player"}
-        />
+        <MediaController className="absolute inset-0 h-full w-full">
+          <video
+            ref={videoRef}
+            slot="media"
+            className="h-full w-full object-contain"
+            playsInline
+            preload="metadata"
+            poster={video.posterUrl ?? undefined}
+            aria-label={video.title ?? "Video playback"}
+          >
+            {video.subtitles.map((track) => (
+              <track
+                key={`${track.srcLang}-${track.src}`}
+                kind="subtitles"
+                src={track.src}
+                srcLang={track.srcLang}
+                label={track.label}
+              />
+            ))}
+          </video>
 
-        {youtube && (
-          <iframe
-            key={youtube.nonce}
-            src={buildYouTubeEmbedUrl(youtube.videoId, youtube.startSeconds)}
-            title="YouTube video player"
-            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-            referrerPolicy="strict-origin-when-cross-origin"
-            allowFullScreen
-            className="absolute inset-0 z-10 h-full w-full border-0 bg-black"
-          />
-        )}
+          <MediaControlBar>
+            <MediaPlayButton />
+            <MediaTimeRange />
+            <MediaTimeDisplay />
+            <MediaMuteButton />
+            <MediaVolumeRange className="hidden w-20 sm:block" />
+            <MediaPlaybackRateButton rates={[0.5, 0.75, 1, 1.25, 1.5, 2]} />
+            {video.subtitles.length > 0 && <MediaCaptionsButton />}
+            <MediaPipButton />
+            <MediaFullscreenButton />
+          </MediaControlBar>
+        </MediaController>
 
-        {showEmpty && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center px-6 text-center">
-            <div className="relative flex size-14 items-center justify-center rounded-full border border-primary/25 bg-primary/[0.08] sm:size-20">
-              <span aria-hidden="true" className="absolute -inset-2 rounded-full border border-white/[0.04]" />
-              <Play className="ml-0.5 size-5 fill-primary text-primary sm:ml-1 sm:size-7" aria-hidden="true" />
-            </div>
-            <p className="mt-3.5 text-sm font-semibold tracking-[-0.01em] text-foreground sm:mt-4 sm:text-base">
-              Nothing playing yet
-            </p>
-            <p className="mt-1 max-w-xs text-xs leading-relaxed text-muted-foreground sm:text-sm">
-              Paste a YouTube or direct video link above and press Play.
-            </p>
-            <span className="absolute bottom-3 right-4 font-mono text-[10px] uppercase tracking-[0.18em] text-muted-foreground/45">
-              16:9
-            </span>
-          </div>
-        )}
-
-        {showLoading && (
+        {isBusy && (
           <div
             role="status"
             aria-live="polite"
-            className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-[#08080b]/90 px-4 text-center"
+            className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-[#08080b]/85 px-4 text-center"
           >
             <span
               aria-hidden="true"
@@ -296,7 +214,7 @@ export function PlayerPanel({
           </div>
         )}
 
-        {showBuffering && (
+        {phase === "buffering" && !error && (
           <div
             role="status"
             aria-live="polite"
@@ -321,7 +239,7 @@ export function PlayerPanel({
               type="button"
               variant="outline"
               size="sm"
-              onClick={onRetry}
+              onClick={handleRetry}
               className="mt-1 h-9 rounded-lg border-white/15 bg-white/[0.04] px-4 text-xs text-foreground hover:bg-white/[0.08] sm:mt-1.5 sm:h-10 sm:text-sm"
             >
               <RotateCw className="size-3.5" aria-hidden="true" />
@@ -331,73 +249,49 @@ export function PlayerPanel({
         )}
       </div>
 
-      {isYouTube && youtubeMeta && (
-        <div
-          id="youtube-meta"
-          className="flex min-w-0 items-center justify-between gap-3 border-t border-border bg-[#0d0d12] px-3 py-2.5 sm:px-4"
-        >
-          <p className="min-w-0 truncate text-xs font-medium text-foreground sm:text-[13px]" title={youtubeMeta.title}>
-            {youtubeMeta.title}
-          </p>
-          {youtubeMeta.authorName && (
-            <span className="max-w-[40%] shrink-0 truncate font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
-              {youtubeMeta.authorName}
-            </span>
-          )}
-        </div>
-      )}
-
       <div className="player-chrome flex flex-wrap items-center gap-2 border-t border-border bg-[#0d0d12] px-3 py-3 sm:px-4">
-        <div className="flex flex-wrap items-center gap-2">
-          <ToolbarSelect
-            id="playback-speed"
-            label="Speed"
-            value={String(speed)}
-            onChange={(value) => onSpeedChange(Number(value))}
-            disabled={!media}
-            title="Playback speed"
-          >
-            {PLAYBACK_SPEEDS.map((option) => (
-              <option key={option} value={String(option)}>
-                {formatSpeedLabel(option)}
-              </option>
-            ))}
-          </ToolbarSelect>
-
-          <ToolbarSelect
-            id="playback-quality"
-            label="Quality"
-            value={quality === "auto" ? "auto" : String(quality)}
-            onChange={(value) => onQualityChange(value === "auto" ? "auto" : Number(value))}
-            disabled={qualitySelectDisabled}
-            title={sortedLevels.length === 0 ? "Quality is chosen automatically for this source." : "Choose a stream quality"}
-          >
-            <option value="auto">Auto</option>
-            {sortedLevels.map((level) => (
-              <option key={level.index} value={String(level.index)}>
-                {level.label}
-              </option>
-            ))}
-          </ToolbarSelect>
-        </div>
-
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          onClick={toggleFullscreen}
-          disabled={(!media && !isYouTube) || error !== null}
-          aria-label={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
-          title={isFullscreen ? "Exit fullscreen" : "Fullscreen"}
-          className="ml-auto h-11 shrink-0 rounded-xl border border-border bg-white/[0.025] px-3 text-xs font-medium text-muted-foreground hover:border-border-strong hover:bg-white/[0.05] hover:text-foreground"
-        >
-          {isFullscreen ? (
-            <Minimize2 className="size-3.5" aria-hidden="true" />
-          ) : (
-            <Maximize2 className="size-3.5" aria-hidden="true" />
+        <label
+          htmlFor="playback-quality"
+          title={
+            sortedLevels.length === 0
+              ? "Quality is chosen automatically for this source."
+              : "Choose a stream quality"
+          }
+          className={cn(
+            "inline-flex h-11 items-center gap-2 rounded-xl border border-border bg-white/[0.025] px-3 transition-colors focus-within:border-primary/55 focus-within:ring-2 focus-within:ring-primary/20",
+            sortedLevels.length === 0 ? "opacity-55" : "cursor-pointer hover:border-border-strong",
           )}
-          <span className="hidden sm:inline">{isFullscreen ? "Exit fullscreen" : "Fullscreen"}</span>
-        </Button>
+        >
+          <span className="font-mono text-[9px] font-medium uppercase tracking-[0.16em] text-muted-foreground">
+            Quality
+          </span>
+          <span className="relative inline-flex items-center">
+            <select
+              id="playback-quality"
+              value={quality === "auto" ? "auto" : String(quality)}
+              onChange={(event) =>
+                engineRef.current?.setQuality(event.target.value === "auto" ? "auto" : Number(event.target.value))
+              }
+              disabled={sortedLevels.length === 0}
+              className={cn(
+                "h-10 appearance-none bg-transparent pl-0 pr-5 text-xs font-semibold text-foreground outline-none",
+                sortedLevels.length === 0 ? "cursor-not-allowed" : "cursor-pointer",
+              )}
+            >
+              <option value="auto">Auto</option>
+              {sortedLevels.map((level) => (
+                <option key={level.index} value={String(level.index)}>
+                  {level.label}
+                </option>
+              ))}
+            </select>
+            <ChevronDown className="pointer-events-none absolute right-0 size-3.5 text-muted-foreground" aria-hidden="true" />
+          </span>
+        </label>
+
+        <p className="ml-auto truncate font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
+          {playback.playable ? `${playback.protocol} · ${formatBytes(playback.sizeBytes)}` : "No source"}
+        </p>
       </div>
 
       <dl className="player-slate grid grid-cols-2 border-t border-border bg-[#0a0a0e] sm:grid-cols-4">

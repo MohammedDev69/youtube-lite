@@ -1,254 +1,231 @@
 # YouTube Lite
 
-A lightweight web video player for **YouTube** links and direct **MP4**, **WebM**, and **HLS** streams. Paste a link, press Play, and the video plays right on the page. No account, no upload, no database, no media proxy.
+An independent video streaming platform: a Next.js 16 web app, a NestJS 12 API, PostgreSQL + Prisma, Redis + BullMQ, and FFmpeg for adaptive HLS (optional DASH) transcoding of authorized uploads.
 
-Built for phones and low-power tablets: native HTML5 controls for direct media, YouTube's official embedded player for YouTube links, a dark charcoal interface with a restrained violet accent, and hls.js loaded **only** when a browser needs it.
+Paste a direct MP4, WebM, HLS, or DASH link from an allowlisted host, or upload a video you own, and watch it on a dedicated player page with Media Chrome controls. **YouTube links are recognized for their public metadata only** — there is no YouTube iframe/embed, no stream extraction, no DRM or access-control bypass, and no silent substitution of another video.
 
-> YouTube Lite is not affiliated with YouTube or Google. Use it only with media you own, operate, or are authorized to distribute or embed.
+> Not affiliated with YouTube or Google. Use it only with media you own, operate, or are authorized to distribute.
 
-## Features
+## What plays here
 
-- **YouTube links on the page** — paste a `youtube.com/watch`, `youtu.be`, Shorts, Live, or embed link (with or without `https://`) and it plays in YouTube's official privacy-enhanced embed (`youtube-nocookie.com`) inside the player. No extraction, no download, no redirect to YouTube; the link is parsed locally and never sent to this site's server. The video's official oEmbed title and channel name are shown under the player when YouTube provides them.
-- **Explicit source detection** — the URL console labels what it recognized before you press Play: `YouTube video`, `Direct MP4`, `Direct WebM`, `HLS playlist`, `Direct media link`, `Host not allowed`, `Not a YouTube video`, or `Unsupported link`.
-- **Direct URL playback** — paste a direct link or pick one of the enabled demo streams.
-- **Progressive MP4 and WebM** through the browser's native `<video>` element. The app server never downloads or buffers media; byte-range seeking works whenever the media host supports `Range`.
-- **HLS with automatic fallback** — native HLS when the browser reports support, otherwise `hls.js` (dynamically imported as a separate chunk).
-- **HLS quality control** — when hls.js is active, quality options come from the manifest's real levels (`Auto` plus declared resolutions/bitrates). Native HLS quality stays browser-managed and is shown as `Auto` (disabled).
-- **Playback controls** — native play/pause/seek/volume/captions/fullscreen, plus a touch-sized playback-speed selector, HLS quality selector, and a fullscreen button that keeps the toolbar and metadata visible.
-- **Honest media slate** — format, current playback resolution, duration, and live playback status (`Loading`, `Ready`, `Playing`, `Paused`, `Buffering`, `Ended`, `Error`). For YouTube links it shows `YouTube / Official embed` and `Embedded / YouTube player` instead of inventing stream details.
-- **Strict URL and host validation** — shared client/server rules, a configurable media-host allowlist, DNS + public-IP checks, and redirect re-validation on the server.
-- **Clear errors** — invalid URLs, blocked hosts, unsupported formats, 401/403/410 expired links, 404s, CORS/host blocks, unsupported codecs, HLS failures, DRM-protected streams, and 30-second playback/stall timeouts. Loading can never spin forever.
-- **Two device-local preferences** — *Data saver for HLS* (caps automatic quality to the player size, on by default) and *Remember my last link* (off by default).
-- **Tablet-minded footprint** — no database, no auth, no analytics, no animation library, no autoplay on page load, and hls.js excluded from the initial bundle.
+| Source | Independent playback | How |
+| --- | --- | --- |
+| Direct MP4 / M4V / MOV | Yes | Verified server-side, then native `<video>` progressive playback from the allowlisted host. |
+| Direct WebM | Yes | Native `<video>` where the browser supports the codecs. |
+| HLS (`*.m3u8`) | Yes | Native HLS on Safari; `hls.js` (lazy-loaded) elsewhere; quality options from real manifest levels. |
+| MPEG-DASH (`*.mpd`) | Yes, with MSE | `dash.js` (lazy-loaded); quality options from real representations; clear error if unsupported. |
+| Mux / Cloudflare Stream | Yes, after inspection | Recognized from documented URL shapes, converted to the documented playback URL, then allowlist + inspection checked. |
+| S3-compatible / Cloudflare R2 | Yes, after inspection | Only under configured public base URLs (`S3_PUBLIC_BASE_URL`, `R2_PUBLIC_BASE_URL`); allowlist + inspection apply. |
+| Uploaded MP4/MOV/M4V/WebM/MKV | Yes, after processing | BullMQ job → FFprobe → FFmpeg HLS ladder (360p–1080p, source permitting) + optional DASH + poster; served through rewritten playlists/segments from local storage or signed S3/R2 redirects. Optional WebVTT subtitles. |
+| YouTube watch / youtu.be / Shorts / Live / embed video links | **No — metadata only** | Public title, channel, thumbnail via official YouTube Data API (if `YOUTUBE_API_KEY` is set) or official oEmbed. No player, no frame, no stream URLs. |
+
+Channel, playlist, and other YouTube pages are rejected with `YOUTUBE_LINK_UNSUPPORTED`. Everything else is rejected with an explicit error (`HOST_NOT_ALLOWED`, `UNSUPPORTED_FORMAT`, `UNSAFE_TARGET`, …) — nothing is fabricated.
+
+## Architecture
+
+```text
+Browser (Next.js App Router, React 19)
+ ├─ /                      home: URL console, source indicators, recent uploads, upload panel, settings
+ ├─ /watch/[id]            player page: Media Chrome player, quality select, stats slate, status states
+ └─ /api/*  ──rewrite──▶  NestJS API (server/, prefix /api)
+                           ├─ POST /api/videos/resolve   URL classification + SSRF-checked inspection, or YouTube metadata
+                           ├─ POST /api/videos/upload    Multer disk temp → magic-byte sniff → storage → BullMQ job
+                           ├─ GET  /api/videos/:id/...   video record, status, metadata, stream, HLS/DASH/subtitles/poster
+                           ├─ GET  /api/videos           recent uploads (library)
+                           ├─ GET  /api/health, /api/config, /api/docs (Swagger)
+                           ├─ RateLimitGuard (Redis fixed window, in-memory fallback) + Zod validation + error filter
+                           ├─ Prisma ──▶ PostgreSQL (Video rows)
+                           ├─ BullMQ worker (same process) ──▶ FFprobe → FFmpeg HLS/DASH/poster ──▶ storage
+                           ├─ Redis (queue + cache + rate limits; boot continues if unreachable)
+                           └─ Storage adapter: local disk | S3-compatible | Cloudflare R2 (+ optional CDN redirects)
+```
+
+Shared, framework-free logic lives in `src/lib/**` and is imported by both the web app and the API (via relative imports): Zod contracts (`contracts.ts`), URL allowlist/validation, DNS/SSRF checks, metadata inspection, error codes/copy, media format helpers, hosted-source detection, and YouTube parsing/metadata.
+
+- Uploaded videos are served from the API under an application-generated UUID. HLS master/media playlists are rewritten so every URI points at `/api/videos/:id/stream/hls/...`; segments are served locally with range support or redirected to short-lived presigned storage URLs. If `CDN_BASE_URL` (or a public bucket URL) is configured, media redirects there instead.
+- Resolved direct/hosted sources are not proxied: the API stores the verified URL and redirects to it (after re-checking the allowlist). The browser streams directly from that host.
+- The database is never required to boot the API; `/api/health` reports degraded dependencies with HTTP 503. Resolve/upload work once PostgreSQL and Redis are available.
 
 ## Tech stack
 
-| Layer | Choice |
+| Layer | Libraries |
 | --- | --- |
-| Framework | Next.js 16 (App Router), React 19, TypeScript 5 |
-| Styling | Tailwind CSS 4, shadcn/ui-style components (Radix Dialog + Switch, CVA, `tailwind-merge`) |
-| Icons / fonts | Lucide icons, Manrope + JetBrains Mono via `next/font` (self-hosted at build) |
-| Playback | Native HTML5 `<video>`, `hls.js` 1.7 (lazy-loaded), YouTube official IFrame embed (`youtube-nocookie.com`) |
-| Backend | One Next.js Route Handler (`POST /api/media/inspect`) on the Node.js runtime |
-| Tests | Vitest 5 |
-
-## Requirements
-
-- Node.js **20.9 or newer** (built and verified on Node 24.18)
-- npm (a `package-lock.json` is included)
+| Web | Next.js 16 (App Router, Turbopack), React 19, TypeScript 5, Tailwind CSS 4, shadcn/ui-style components (Radix Dialog/Switch, CVA, tailwind-merge), Lucide icons, `@tanstack/react-query` 5, `react-hook-form` 7 + `@hookform/resolvers` + Zod 4 |
+| Playback | `media-chrome` 4 (React controls), `hls.js` 1.7, `dashjs` 5.3, native HTML5 `<video>` |
+| API | NestJS 12 (`@nestjs/platform-express`, `@nestjs/swagger`, `@nestjs/bullmq`), `helmet`, `multer`, Zod 4, `ioredis` 6, `bullmq` 6, `@aws-sdk/client-s3` + presigner, `ffmpeg-static` 5, `ffprobe-static` 3 |
+| Data | PostgreSQL + Prisma 6.19 |
+| Tests | Vitest 5, Supertest, Testing Library, Playwright 1.66 |
 
 ## Quick start
 
+Prerequisites: Node.js ≥ 20.9, PostgreSQL, Redis (or Docker for those two). FFmpeg/FFprobe are bundled by `ffmpeg-static`/`ffprobe-static`, no system install needed.
+
 ```bash
 npm install
-cp .env.example .env.local   # optional: the defaults already enable the two demo hosts
-npm run dev
+cd server && npm install && cd ..
+
+# API: copy server/.env.example -> server/.env, then set DATABASE_URL and REDIS_URL
+cd server
+npx prisma generate
+npx prisma migrate deploy
+npm run dev                     # http://localhost:4000/api  (Swagger at /api/docs)
+
+# Web (second terminal): copy .env.example -> .env.local (API_ORIGIN=http://localhost:4000)
+npm run dev                     # http://localhost:3000
 ```
 
-Open <http://localhost:3000>. On PowerShell use `Copy-Item .env.example .env.local` instead of `cp`.
-
-Paste any YouTube video link to play it on the page, click **MP4 Flower**, **WebM Flower**, or **HLS Mux test** to verify direct playback, or paste any direct link from an enabled host.
-
-### Production locally
-
-```bash
-npm run build
-npm start
-```
+Or with Docker: `docker compose up --build` (web :3000, API :4000). Docker artifacts were authored but not executed in the build environment — see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for manual production steps, storage options, migrations, and scaling.
 
 ## Configuration
 
-| Variable | Required | Default | Purpose |
-| --- | --- | --- | --- |
-| `MEDIA_ALLOWED_HOSTS` | No | `interactive-examples.mdn.mozilla.net,test-streams.mux.dev` | Comma-separated allowlist of media hosts. Exact hosts (`media.example.com`) and subdomain wildcards (`*.cdn.example.com`) are supported. If the variable is **unset**, the two public demo hosts are used. If it is set to an **empty value**, every host is denied. |
-| `INSPECT_RATE_LIMIT` | No | `30` | Requests allowed per client bucket per window on the inspect endpoint (1–10000). |
-| `INSPECT_RATE_WINDOW_MS` | No | `60000` | Rate-limit window in milliseconds (1000–3600000). |
+Web (`.env.local` / process env):
 
-`MEDIA_ALLOWED_HOSTS` is read at request time on the server (`export const dynamic = "force-dynamic"`), so container and serverless deployments can change it without rebuilding. Invalid entries (schemes, paths, ports, IP literals, `localhost`, `*.local`, malformed wildcards) are ignored. Up to 100 hosts are kept.
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `API_ORIGIN` | `http://localhost:4000` | Where Next.js proxies `/api/*`. Baked into the build for `next start` / Docker. |
+| `MEDIA_ALLOWED_HOSTS` | public demo hosts | Used by the home page's instant source label and demo sample buttons. Must match the API's list. |
 
-Only `https://` URLs on the default port 443 from public domains can pass. `MEDIA_ALLOWED_HOSTS` applies to **direct media links only** — YouTube links play through YouTube's official embed and never touch the allowlist or the inspect endpoint. See [`.env.example`](.env.example) and [docs/SECURITY.md](docs/SECURITY.md).
+API (`server/.env`; full annotated list in [`server/.env.example`](server/.env.example)):
 
-## How it works
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `PORT` | `4000` | API port. |
+| `WEB_ORIGIN` | `http://localhost:3000` | CORS-allowed browser origins (comma-separated). |
+| `DATABASE_URL` | local `youtube_lite` database | PostgreSQL connection. |
+| `REDIS_URL` | `redis://localhost:6379` | BullMQ queue, resolve cache, rate-limit counters. |
+| `MEDIA_ALLOWED_HOSTS` | demo hosts + Mux/Cloudflare demo hosts | Direct/hosted source allowlist (`host` or `*.subdomain`). Empty string denies all. |
+| `STORAGE_DRIVER` | `local` | `local`, `s3`, or `r2`. |
+| `STORAGE_LOCAL_DIR` | `.data/storage` | Local storage root (`local` driver). |
+| `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_FORCE_PATH_STYLE` | — | S3-compatible / R2 settings. |
+| `CDN_BASE_URL` | unset | If set, media/segment routes `302` to `<CDN_BASE_URL>/<key>`. |
+| `S3_PUBLIC_BASE_URL`, `R2_PUBLIC_BASE_URL` | unset | Public bucket bases used to recognize authorized S3/R2 links as hosted sources. |
+| `YOUTUBE_API_KEY` | unset | YouTube Data API v3 key; falls back to official oEmbed when unset/failing. |
+| `MAX_UPLOAD_BYTES`, `MAX_SUBTITLE_BYTES`, `MAX_DURATION_SECONDS` | 2 GiB, 1 MiB, 7200 s | Upload limits. |
+| `KEEP_SOURCE` | `false` | Keep original upload after processing. |
+| `UPLOAD_TEMP_DIR`, `WORK_DIR` | OS temp dirs | Temp/work paths. |
+| `FFMPEG_PATH`, `FFPROBE_PATH` | bundled binaries | Override FFmpeg/FFprobe executables. |
+| `HLS_SEGMENT_SECONDS`, `ENABLE_DASH`, `WORKER_CONCURRENCY` | 6 s, `false`, 1 | Processing settings. |
+| `RESOLVE_CACHE_TTL_SECONDS`, `RATE_LIMIT_WINDOW_SECONDS`, `RATE_LIMIT_RESOLVE`, `RATE_LIMIT_UPLOAD`, `RATE_LIMIT_DEFAULT` | 300 s, 60 s, 30, 10, 120 | Cache and rate limits. |
+| `TRUST_PROXY` | `false` | Trust `X-Forwarded-For` (only behind a proxy you control). |
+| `SWAGGER_ENABLED` | `true` | Swagger UI at `/api/docs`. |
 
-```text
-Browser (HomeShell)
-  0. classifyMediaInput(input, allowedHosts)       pure classification: YouTube video / direct MP4 / WebM /
-                                                   HLS / unsupported; YouTube links render the official
-                                                   youtube-nocookie.com embed and fetch title via oEmbed
-                                                   from the browser (no server call)
-  1. validateMediaUrl(input, allowedHosts)         shared pure check, no network
-  2. POST /api/media/inspect { url }               same-origin, JSON, <= 2 KB
-       └─ server re-validates allowlist + protocol + port + credentials
-       └─ resolves DNS, rejects private/loopback/reserved IPs
-       └─ HEAD (or one-byte ranged GET if HEAD is unsupported), no redirects followed blindly
-       └─ validates Content-Type, returns metadata only — never media bytes
-  3. playbackEngine.load(metadata)
-       ├─ MP4 / WebM  → <video src=...>               browser streams directly from the host
-       └─ HLS         → native HLS if canPlayType()
-                        else import("hls.js") lazily → attachMedia + loadSource
-  4. Info slate and toolbar subscribe to engine events (phase, levels, time info, errors)
+## API
+
+All routes are under `/api`. JSON responses on error use `{ "ok": false, "error": { "code", "message" } }` with HTTP status mapped from the code (400/403/404/409/410/413/415/422/429/500/502/503/504). Swagger UI at `GET /api/docs` describes request/response shapes; shared schemas live in `src/lib/contracts.ts`.
+
+| Method & path | Description |
+| --- | --- |
+| `POST /api/videos/resolve` | Body `{ "url": "https://…" }`. Classifies YouTube (metadata only, `playable: false`), direct MP4/WebM/HLS/DASH, or recognized hosted sources (Mux, Cloudflare Stream, configured S3/R2). Inspects with allowlist + SSRF rules, stores a `RESOLVED` video row, returns `{ video, source, metadata }`. Rate-limited (`resolve` bucket). |
+| `POST /api/videos/upload` | `multipart/form-data` with `file` (required), optional `title`, optional `subtitle` (WebVTT) + `subtitleLanguage` + `subtitleLabel`. Returns `202` with the `VideoDto` (`status: QUEUED`); processing continues asynchronously. Rate-limited (`upload` bucket). |
+| `GET /api/videos?limit=12` | Recent uploaded videos (`{ items: VideoDto[] }`, limit 1–50, only `kind: UPLOAD`). |
+| `GET /api/videos/:id` | Video DTO including `playback` capability (`playable: true` with protocol/url/format/mimeType/size/acceptsRanges/dashUrl, or `playable: false` with reason/message). |
+| `GET /api/videos/:id/status` | `{ id, status, progress, error, playback, updatedAt }` for polling. |
+| `GET /api/videos/:id/metadata` | Technical metadata (duration, dimensions, codecs, renditions, subtitles, `hlsUrl`, `dashUrl`) with no internal storage paths. |
+| `GET /api/videos/:id/stream` | Resolved source: re-validates allowlist then `302` to the verified URL (no playback URL → `409`). Upload: rewritten HLS master playlist (`application/vnd.apple.mpegurl`) or CDN redirect; `409` while processing/failed; `403` if a stored source left the allowlist. |
+| `GET /api/videos/:id/stream/hls/:rendition/index.m3u8` | Rewritten media playlist for a recorded rendition. |
+| `GET /api/videos/:id/stream/hls/:rendition/:segment.ts` | Segment: local range response or `302` to a 600-second presigned storage URL (or CDN). Validates rendition + segment name. |
+| `GET /api/videos/:id/stream/dash/:file` | Optional DASH manifest (`manifest.mpd`) or `.m4s` segment for uploads processed with `ENABLE_DASH=true`. |
+| `GET /api/videos/:id/subtitles` | WebVTT track for the uploaded video, if any. |
+| `GET /api/videos/:id/poster` | Generated poster JPEG redirect/stream. |
+| `GET /api/health` | `{ status: "ok" \| "degraded", checks: { database, redis, storage, ffmpeg, ffprobe }, … }`; HTTP 503 when degraded. |
+| `GET /api/config` | Public client config: allowlist, upload limits/accepted types, source indicators, storage driver, DASH flag. |
+
+Examples:
+
+```bash
+curl -s -X POST http://localhost:4000/api/videos/resolve \
+  -H 'Content-Type: application/json' \
+  -d '{"url":"https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8"}'
+
+curl -s -X POST http://localhost:4000/api/videos/upload \
+  -F file=@clip.mp4 -F title="My clip" -F subtitle=@captions.vtt -F subtitleLanguage=en -F subtitleLabel=English
+
+curl -s http://localhost:4000/api/videos/<uuid>/status
+curl -sI http://localhost:4000/api/videos/<uuid>/stream
 ```
-
-- There is **no media proxy**. The inspect endpoint only returns JSON metadata (`format`, `mimeType`, `sizeBytes`, `acceptsRanges`, canonical URLs).
-- YouTube links never reach the server: the browser validates the video ID, clears any direct-media playback, and mounts an `<iframe>` pointing at `https://www.youtube-nocookie.com/embed/<id>`. YouTube's player streams its own media; the app does not extract stream URLs, decipher signatures, or download anything.
-- The browser plays the validated post-redirect URL directly. HLS playlists and segments are requested by native HLS or hls.js straight from the media host.
-- Switching videos calls `hls.destroy()`, removes every hls.js and `<video>` listener owned by the engine, pauses and detaches the old source, and clears all timers.
-- A 30-second watchdog covers manifest loading, metadata waiting, and stalled rebuffering.
-
-### API
-
-`POST /api/media/inspect`
-
-Request:
-
-```http
-Content-Type: application/json
-
-{ "url": "https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4" }
-```
-
-Success (`200`):
-
-```json
-{
-  "ok": true,
-  "metadata": {
-    "requestedUrl": "https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4",
-    "url": "https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4",
-    "host": "interactive-examples.mdn.mozilla.net",
-    "format": "mp4",
-    "mimeType": "video/mp4",
-    "sizeBytes": 1128375,
-    "acceptsRanges": true
-  }
-}
-```
-
-Failure (`{ "ok": false, "error": { "code, message } }`) with codes such as `INVALID_URL`, `UNSUPPORTED_PROTOCOL`, `UNSAFE_TARGET`, `HOST_NOT_ALLOWED`, `UNSUPPORTED_FORMAT`, `LINK_EXPIRED`, `MEDIA_NOT_FOUND`, `MEDIA_UNAVAILABLE`, `UPSTREAM_TIMEOUT`, `RATE_LIMITED`, `INTERNAL_ERROR`. Responses are `Cache-Control: no-store`.
 
 ## Scripts
 
+Root (`package.json`):
+
 | Command | What it does |
 | --- | --- |
-| `npm run dev` | Start the development server |
-| `npm run build` | Production build (Turbopack) |
-| `npm start` | Serve the production build |
-| `npm run lint` | ESLint 10 with `eslint-config-next` |
-| `npm run typecheck` | `tsc --noEmit` |
-| `npm test` | Vitest run (215 tests, 12 files) |
-| `npm run test:watch` | Vitest watch mode |
-| `npm run check` | lint → typecheck → unit tests → production build |
+| `npm run dev` / `npm run build` / `npm start` | Next.js dev / production build / serve. |
+| `npm run lint` | ESLint 10 (`eslint-config-next`) over the web app and shared libs. |
+| `npm run typecheck` | `tsc --noEmit` for the web app. |
+| `npm test` / `npm run test:watch` | Vitest (web + shared logic). |
+| `npm run e2e` | Playwright against a production build (`npm run build` first) using installed Chrome. |
+| `npm run check` | lint → typecheck → unit tests → build. |
+
+Server (`server/package.json`):
+
+| Command | What it does |
+| --- | --- |
+| `npm run dev` | `nest start --watch` (API + in-process BullMQ worker). |
+| `npm run build` / `npm start` | `nest build` → `node dist/server/src/main.js`. |
+| `npm run typecheck` | `tsc -p tsconfig.json --noEmit` (includes spec files). |
+| `npm test` | Vitest (server unit, HTTP controller, real FFmpeg integration). |
+| `npm run prisma:generate` / `prisma:migrate` (deploy) / `prisma:diff` | Prisma helpers. |
+
+## Testing and verification
+
+See [docs/IMPLEMENTATION_REPORT.md](docs/IMPLEMENTATION_REPORT.md) for the exact commands, outputs, and environment notes. Summary of what was actually run:
+
+- Root: `npm run lint` — 0 errors, 0 warnings; `npm run typecheck` — pass; `npm test` — **214 passed / 12 files**; `npm run build` — success.
+- Server: `npm run typecheck` — pass; `npm test` — **50 passed / 6 files** (includes a real `ffmpeg-static`/`ffprobe-static` integration test producing HLS, poster, and DASH); `npm run build` — success.
+- Playwright E2E (`npm run e2e`, production build, installed Chrome channel, desktop + emulated Pixel 7, mocked API): **12 passed** (6 tests × 2 viewports, 29.5 s).
+- Not executed: real PostgreSQL/Redis full-stack runtime, real S3/R2, real YouTube API calls, Docker image builds. These are the main unverified areas. See the report for details.
 
 ## Project structure
 
 ```text
 .
-├── .env.example
-├── components.json                  shadcn/ui configuration
-├── docs/
-│   ├── BROWSER_AND_MEDIA_SUPPORT.md
-│   ├── DEPLOYMENT.md
-│   ├── IMPLEMENTATION_REPORT.md
-│   └── SECURITY.md
-├── src/
-│   ├── app/
-│   │   ├── api/media/inspect/route.ts   POST handler wiring (Node runtime)
-│   │   ├── globals.css                  Tailwind v4 tokens + fullscreen CSS
-│   │   ├── icon.svg                     favicon / brand mark
-│   │   ├── layout.tsx                   fonts, metadata, viewport
-│   │   └── page.tsx                     dynamic server entry point
-│   ├── components/
-│   │   ├── ui/                          shadcn-style Button, Input, Dialog, Switch
-│   │   ├── brand-mark.tsx
-│   │   ├── home-shell.tsx               client controller (inspect → load → state)
-│   │   ├── player-panel.tsx             stage, overlays, toolbar, media slate
-│   │   ├── settings-dialog.tsx
-│   │   ├── site-footer.tsx
-│   │   ├── site-header.tsx
-│   │   └── url-console.tsx
-│   └── lib/
-│       ├── api/inspect-handler.ts       testable request handler (limits, JSON, rate limit)
-│       ├── allowed-hosts.ts             env allowlist parsing
-│       ├── client-api.ts                browser → inspect endpoint
-│       ├── inspect.ts                   server metadata inspection + redirect checks
-│       ├── media-errors.ts              error codes and user-facing copy
-│       ├── media-format.ts              MIME/extension detection and formatting
-│       ├── playback-engine.ts           framework-free playback controller
-│       ├── preferences.ts               localStorage preferences
-│       ├── rate-limit.ts                fixed-window limiter
-│       ├── samples.ts                   demo streams filtered by allowlist
-│       ├── ssrf.ts                      public-IP and DNS checks
-│       ├── media-input.ts               source classification (YouTube / direct / unsupported)
-│       ├── url-validation.ts            shared URL/allowlist validation
-│       ├── youtube.ts                   YouTube link parsing + embed URL builder
-│       ├── youtube-metadata.ts          official oEmbed title/channel (browser -> youtube.com)
-│       └── utils.ts                     cn()
-├── next.config.ts                       security headers + Tailwind Turbopack loader
-├── vitest.config.mts
-└── package.json
+├── src/                        Next.js app
+│   ├── app/                    layout, home page, watch/[id] page, legacy inspect route
+│   ├── components/             home-shell, url-console, upload-panel, video-library, watch-shell,
+│   │                           player-panel (Media Chrome), settings-dialog, header/footer, ui/*
+│   └── lib/                    shared + client logic: contracts (Zod), api client, playback-engine
+│                               (hls.js/dash.js), url-validation, allowed-hosts, ssrf, inspect,
+│                               media-input, hosted-sources, youtube(+metadata), media-errors,
+│                               media-format, preferences, samples, inspect-handler
+├── server/                     NestJS API (separate package)
+│   ├── prisma/                 schema.prisma + migrations/0001_init
+│   ├── src/
+│   │   ├── common/             AppError, HTTP status mapping, exception filter, Zod pipe, rate-limit guard
+│   │   ├── config/             env schema/defaults, /api/config controller
+│   │   ├── health/             /api/health
+│   │   ├── prisma/             PrismaService (boot-safe)
+│   │   ├── redis/              Redis cache/rate-limit client with in-memory fallback
+│   │   ├── storage/            local + S3/R2 adapter, StorageService
+│   │   ├── sources/            media inspector seam, SourceResolverService (YouTube/direct/hosted)
+│   │   ├── youtube/            official metadata service (Data API + oEmbed)
+│   │   ├── videos/             controller, VideosService, UploadsService, upload validation, playlist
+│   │   │                       rewriting, DTO mapper
+│   │   └── processing/         presets, FFprobe/FFmpeg services, VideoProcessingService,
+│   │                           BullMQ processor, ffmpeg integration spec
+│   └── vitest.config.mts
+├── e2e/app.spec.ts             Playwright UI tests (mocked API)
+├── playwright.config.ts
+├── Dockerfile, server/Dockerfile, docker-compose.yml, .dockerignore
+├── .env.example, server/.env.example
+├── docs/                       SECURITY, DEPLOYMENT, BROWSER_AND_MEDIA_SUPPORT, IMPLEMENTATION_REPORT
+└── next.config.ts              /api rewrite to API_ORIGIN, CSP + security headers
 ```
 
-Most modules have co-located `*.test.ts` files.
+## Limitations and honest notes
 
-## Testing
-
-```bash
-npm run lint
-npm run typecheck
-npm test
-npm run build
-# or all four:
-npm run check
-```
-
-Unit tests cover YouTube link parsing and embed URLs (watch, youtu.be, Shorts, Live, embed, timestamps, scheme-less input, rejected playlist/channel pages), source classification (YouTube vs direct MP4/WebM/HLS vs unsupported, labels), official oEmbed metadata fetching (request shape, error/timeout/abort handling, string caps, invalid-ID guard), URL validation, allowlist restrictions, protocol abuse, media-format detection, SSRF/IP classification, metadata inspection (HEAD fallback, redirects, MIME validation, HTTP errors, timeouts), the API request handler (size limits, rate limiting, error mapping), preferences storage, the playback engine (progressive init, codec checks, native HLS, hls.js fallback, quality switching, error mapping, media-error recovery, timeouts, cleanup, clear(), async races), and rate limiting.
-
-Browser verification was performed with Playwright Core driving installed Chrome 159 in headless mode. See [docs/IMPLEMENTATION_REPORT.md](docs/IMPLEMENTATION_REPORT.md) for the matrix and results.
-
-## Demo media
-
-The two demo hosts are filtered through the same allowlist as user input, so samples disappear if you remove them from `MEDIA_ALLOWED_HOSTS`.
-
-| Sample | Host | Notes |
-| --- | --- | --- |
-| Flower (MP4) | `interactive-examples.mdn.mozilla.net` | MDN CC0 sample, 1.1 MB, 960×540 |
-| Flower (WebM) | `interactive-examples.mdn.mozilla.net` | Same clip as WebM |
-| Mux test stream (HLS) | `test-streams.mux.dev` | Public multi-rendition HLS test stream (5 levels) |
-
-Replace these with your own media before running a public deployment. Demo availability is controlled by their operators and can change without notice.
-
-## Deployment
-
-Any platform that can run a standard Next.js Node.js server or Node serverless functions works. The essential steps are:
-
-```bash
-npm ci
-npm run build
-npm start          # serves on PORT (default 3000)
-```
-
-Set `MEDIA_ALLOWED_HOSTS` to the hosts you trust. Keep `/api/media/inspect` on the **Node.js runtime** (it uses `node:dns/promises` for SSRF checks). For multi-instance/serverless deployments, add rate limiting at the platform or edge layer because the built-in limiter is per process.
-
-Detailed instructions for Node hosting, serverless platforms, reverse proxies, and verification are in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+- **YouTube is metadata only.** No embedded iframe, no YouTube JS player, no stream extraction, no silent fallback. Links without metadata still show the metadata-only page.
+- **No accounts or ownership.** A video UUID is an unguessable capability link; anyone with the link (or access to the API) can view or delete nothing — there is no delete endpoint/UI yet. Upload and resolve are rate-limited per IP.
+- **Uploads** are processed asynchronously; if the API restarts mid-job, BullMQ retries/records the failure depending on queue state and the row may stay `PROCESSING` (no separate watchdog/reaper yet). Failed uploads remain in the library as `FAILED`.
+- **DASH output** is optional and single-rendition (highest HLS rendition), not a full adaptive ladder; HLS is the adaptive path.
+- **Local resolver cache** in Redis caches the full `ResolveResponse` for 300 s per URL; repeated resolves of the same URL within TTL return the cached record (same video ID) instead of creating new rows.
+- **Signed URLs** for S3/R2 are 10-minute presigned GET redirects; HLS players re-request playlists/segments so long sessions may rely on refreshed playlist requests. With a CDN in front of the bucket, configure it to allow public reads of the media prefix.
+- **No real-infra verification here**: PostgreSQL, Redis, and Docker were unavailable in the build environment, so full-stack flows (migrations against a live DB, upload → BullMQ → FFmpeg → playback, Docker builds) were not run end-to-end. Unit/HTTP tests use fakes for DB/queue; the FFmpeg pipeline and shared logic are tested for real; Playwright mocks the API.
+- Native HLS quality selection is browser-managed (disabled in the UI); hls.js and dash.js quality lists come only from the loaded manifest.
 
 ## Documentation
 
-- [Security model and deployment hardening](docs/SECURITY.md)
-- [Supported browsers and media formats](docs/BROWSER_AND_MEDIA_SUPPORT.md)
+- [Security model](docs/SECURITY.md)
 - [Deployment guide](docs/DEPLOYMENT.md)
+- [Browser and media support](docs/BROWSER_AND_MEDIA_SUPPORT.md)
 - [Implementation report](docs/IMPLEMENTATION_REPORT.md)
-
-## Scope and known limitations
-
-YouTube links play **only through YouTube's official embedded player** (`youtube-nocookie.com`). YouTube Lite deliberately does **not** extract YouTube stream URLs, decipher signatures, circumvent DRM, proxy or disguise traffic, or download content. Because playback uses YouTube's own player, its controls, quality menu, captions, ads (when YouTube serves them), and availability rules apply.
-
-- A YouTube video can still refuse to play inside the embed when its owner disables embedding, or when it is age-restricted, region-blocked, private, or removed. The app cannot override those restrictions.
-- YouTube details shown under the player (title, channel) come from YouTube's official oEmbed endpoint and are best-effort: if oEmbed is unreachable, slow, or returns nothing, the player still works with no title shown. Duration, resolution, and live status are not read from the native `<video>` element in YouTube mode and are shown as `—` / `Auto`.
-- YouTube's embed is third-party content loaded only after you press Play on a YouTube link; it may set cookies and collect playback data under Google's policies. See the privacy note in the footer.
-- For YouTube links the app's speed, quality, and duration controls are disabled because playback is managed by YouTube's player; fullscreen still expands the whole player card.
-- DRM/encrypted HLS (`keySystemError`) is rejected with a clear message.
-- Very old Chromium versions below the Next.js 16 baseline are not supported; see the browser support document for the tested matrix.
-- Native HLS/progressive playback errors are intentionally opaque in browsers, so a generic blocked/codec/expired message is shown when the cause cannot be identified.
-- Hosts that do not send valid media `Content-Type` headers or CORS headers (for hls.js) are rejected or fail with an explanatory error.
-- The built-in rate limiter is in-memory and per instance.
-- DNS is checked before fetching, but Node's `fetch` resolves again; a determined DNS-rebinding attacker controlling an allowlisted hostname is a residual risk. Only allowlist domains you control.

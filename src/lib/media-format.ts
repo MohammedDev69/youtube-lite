@@ -1,15 +1,17 @@
-export type MediaFormat = "mp4" | "webm" | "hls";
+export type MediaFormat = "mp4" | "webm" | "hls" | "dash";
 
 export const FORMAT_LABEL: Record<MediaFormat, string> = {
   mp4: "MP4",
   webm: "WebM",
   hls: "HLS",
+  dash: "DASH",
 };
 
 export const MIME_BY_FORMAT: Record<MediaFormat, string> = {
   mp4: "video/mp4",
   webm: "video/webm",
   hls: "application/vnd.apple.mpegurl",
+  dash: "application/dash+xml",
 };
 
 const FORMAT_BY_MIME: Record<string, MediaFormat> = {
@@ -20,12 +22,14 @@ const FORMAT_BY_MIME: Record<string, MediaFormat> = {
   "application/mpegurl": "hls",
   "audio/mpegurl": "hls",
   "audio/x-mpegurl": "hls",
+  "application/dash+xml": "dash",
 };
 
 const FORMAT_BY_EXTENSION: Record<string, MediaFormat> = {
   mp4: "mp4",
   webm: "webm",
   m3u8: "hls",
+  mpd: "dash",
 };
 
 // Media-like extensions we can reject before making a network request.

@@ -18,12 +18,16 @@ afterEach(() => {
 
 describe("fetchYouTubeMetadata", () => {
   it("requests the official oEmbed endpoint and returns trimmed title and channel", async () => {
-    const fetchMock = vi.fn(
-      async (_url: string, _init?: RequestInit) => jsonResponse({ title: "  Big Buck Bunny  ", author_name: " Blender " }),
+    const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(async () =>
+      jsonResponse({ title: "  Big Buck Bunny  ", author_name: " Blender " }),
     );
     vi.stubGlobal("fetch", fetchMock);
 
-    await expect(fetchYouTubeMetadata(ID)).resolves.toEqual({ title: "Big Buck Bunny", authorName: "Blender" });
+    await expect(fetchYouTubeMetadata(ID)).resolves.toEqual({
+      title: "Big Buck Bunny",
+      authorName: "Blender",
+      thumbnailUrl: null,
+    });
 
     const requested = String(fetchMock.mock.calls[0][0]);
     expect(requested).toBe(
@@ -73,6 +77,24 @@ describe("fetchYouTubeMetadata", () => {
     const meta = await fetchYouTubeMetadata(ID);
     expect(meta?.title).toHaveLength(200);
     expect(meta?.authorName).toHaveLength(100);
+  });
+
+  it("keeps only https thumbnails from oEmbed", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        jsonResponse({ title: "Clip", thumbnail_url: "https://i.ytimg.com/vi/abc/hqdefault.jpg" }),
+      ),
+    );
+    await expect(fetchYouTubeMetadata(ID)).resolves.toMatchObject({
+      thumbnailUrl: "https://i.ytimg.com/vi/abc/hqdefault.jpg",
+    });
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => jsonResponse({ title: "Clip", thumbnail_url: "javascript:alert(1)" })),
+    );
+    await expect(fetchYouTubeMetadata(ID)).resolves.toMatchObject({ thumbnailUrl: null });
   });
 
   it("returns null when the caller aborts the request", async () => {

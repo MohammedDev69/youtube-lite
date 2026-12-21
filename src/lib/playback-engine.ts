@@ -1,11 +1,13 @@
 import type Hls from "hls.js";
+import type * as Dash from "dashjs";
 import type { MediaErrorCode } from "./media-errors";
 import { MIME_BY_FORMAT, formatBitrate, type MediaFormat } from "./media-format";
 
 export type LoadHls = () => Promise<typeof Hls | null>;
+export type LoadDash = () => Promise<typeof Dash | null>;
 
 export type PlaybackPhase = "idle" | "loading" | "ready" | "playing" | "paused" | "buffering" | "ended" | "error";
-export type PlaybackMode = "progressive" | "native-hls" | "hls.js";
+export type PlaybackMode = "progressive" | "native-hls" | "hls.js" | "dash.js";
 export type QualitySelection = number | "auto";
 
 export interface QualityLevel {
@@ -46,6 +48,8 @@ export interface PlaybackEngineCallbacks {
 export interface PlaybackEngineOptions {
   video: HTMLVideoElement;
   loadHls: LoadHls;
+  /** DASH support is optional so HLS-only callers keep working. */
+  loadDash?: LoadDash;
   callbacks?: PlaybackEngineCallbacks;
   /** Maximum wait for first playable data or for a stalled stream to recover. */
   timeoutMs?: number;
@@ -85,6 +89,20 @@ interface HlsLike {
   currentLevel: number;
   nextLevel: number;
   capLevelToPlayerSize?: boolean;
+}
+
+// Same pattern as hls.js: dash.js typings are huge and its event payloads are
+// untyped at the boundary, so the engine depends on this narrow shape.
+type DashEventHandler = (event: unknown) => void;
+
+interface DashPlayerLike {
+  initialize(view: HTMLMediaElement, url: string, autoPlay: boolean): void;
+  getRepresentationsByType(type: string): ReadonlyArray<{ width?: number; height?: number; bandwidth?: number }>;
+  setRepresentationForTypeByIndex(type: string, index: number): void;
+  updateSettings(settings: unknown): void;
+  reset(): void;
+  on(event: string, handler: DashEventHandler): void;
+  off(event: string, handler: DashEventHandler): void;
 }
 
 function positiveNumberOrNull(value: unknown): number | null {
@@ -144,12 +162,15 @@ function hlsJsIsSupported(HlsCtor: typeof Hls): boolean {
 class DefaultPlaybackEngine implements PlaybackEngine {
   private readonly video: HTMLVideoElement;
   private readonly loadHls: LoadHls;
+  private readonly loadDash: LoadDash | null;
   private readonly callbacks: PlaybackEngineCallbacks;
   private readonly timeoutMs: number;
   private readonly videoListeners: Array<[string, EventListener]> = [];
 
   private hls: HlsLike | null = null;
   private hlsHandlers: Array<{ event: string; handler: HlsEventHandler }> = [];
+  private dash: DashPlayerLike | null = null;
+  private dashHandlers: Array<{ event: string; handler: DashEventHandler }> = [];
   private source: EngineSource | null = null;
   private phase: PlaybackPhase = "idle";
   private mode: PlaybackMode | null = null;
@@ -166,6 +187,7 @@ class DefaultPlaybackEngine implements PlaybackEngine {
   constructor(options: PlaybackEngineOptions) {
     this.video = options.video;
     this.loadHls = options.loadHls;
+    this.loadDash = options.loadDash ?? null;
     this.callbacks = options.callbacks ?? {};
     this.timeoutMs = options.timeoutMs ?? DEFAULT_PLAYBACK_TIMEOUT_MS;
     this.bindVideoEvents();
@@ -190,6 +212,10 @@ class DefaultPlaybackEngine implements PlaybackEngine {
     // Covers slow dynamic imports as well as manifest and metadata loading.
     this.armStartTimer();
 
+    if (source.format === "dash") {
+      void this.startDash(source, token);
+      return;
+    }
     if (source.format !== "hls") {
       this.startProgressive(source);
       return;
@@ -235,6 +261,10 @@ class DefaultPlaybackEngine implements PlaybackEngine {
   }
 
   setQuality(selection: QualitySelection): void {
+    if (this.dash && this.source?.format === "dash") {
+      this.setDashQuality(selection);
+      return;
+    }
     if (!this.hls || !this.source || this.source.format !== "hls") return;
     if (selection === "auto") {
       this.hls.currentLevel = -1; // hls.js: -1 re-enables automatic level selection
@@ -345,6 +375,103 @@ class DefaultPlaybackEngine implements PlaybackEngine {
     }
   }
 
+  private async startDash(source: EngineSource, token: number): Promise<void> {
+    const loadDash = this.loadDash;
+    if (!loadDash) {
+      this.fail("DASH_UNSUPPORTED", "no-dash-loader");
+      return;
+    }
+
+    let factory: typeof Dash | null = null;
+    let importFailed = false;
+    try {
+      factory = await loadDash();
+    } catch {
+      importFailed = true;
+    }
+    if (token !== this.loadToken || this.destroyed) return;
+    if (importFailed) {
+      this.fail("DASH_PLAYBACK_FAILED", "dash-import-failed");
+      return;
+    }
+    if (!factory || typeof factory.MediaPlayer !== "function" || factory.supportsMediaSource?.() === false) {
+      this.fail("DASH_UNSUPPORTED");
+      return;
+    }
+
+    let player: DashPlayerLike;
+    try {
+      player = factory.MediaPlayer().create() as unknown as DashPlayerLike;
+    } catch {
+      this.fail("DASH_PLAYBACK_FAILED", "dash-constructor-failed");
+      return;
+    }
+
+    this.dash = player;
+    this.bindDashEvents(player);
+    this.setMode("dash.js");
+
+    try {
+      player.initialize(this.video, source.url, false);
+      this.mediaAttached = true;
+    } catch {
+      this.fail("DASH_PLAYBACK_FAILED", "dash-setup-failed");
+    }
+  }
+
+  private bindDashEvents(player: DashPlayerLike): void {
+    const onInitialized: DashEventHandler = () => this.handleDashInitialized();
+    const onError: DashEventHandler = (event) => this.handleDashError(event);
+    player.on("streamInitialized", onInitialized);
+    player.on("error", onError);
+    this.dashHandlers.push({ event: "streamInitialized", handler: onInitialized }, { event: "error", handler: onError });
+  }
+
+  private handleDashInitialized(): void {
+    if (!this.source || this.source.format !== "dash" || !this.dash) return;
+    const representations =
+      typeof this.dash.getRepresentationsByType === "function"
+        ? this.dash.getRepresentationsByType("video")
+        : [];
+    const raw: RawQualityLevel[] = Array.isArray(representations)
+      ? representations.map((representation) => ({
+          width: typeof representation?.width === "number" ? representation.width : null,
+          height: typeof representation?.height === "number" ? representation.height : null,
+          bitrate: typeof representation?.bandwidth === "number" ? representation.bandwidth : null,
+        }))
+      : [];
+    this.levels = buildQualityLevels(raw);
+    this.callbacks.onQualities?.(this.levels, this.quality);
+    this.attemptPlay();
+  }
+
+  private handleDashError(payload: unknown): void {
+    if (!this.source) return;
+    const detail = isRecord(payload) && isRecord(payload.error) && typeof payload.error.code === "number"
+      ? `dash-error-${payload.error.code}`
+      : "dash-error";
+    this.fail("DASH_PLAYBACK_FAILED", detail);
+  }
+
+  private setDashQuality(selection: QualitySelection): void {
+    const player = this.dash;
+    if (!player) return;
+    try {
+      if (selection === "auto") {
+        player.updateSettings({ streaming: { abr: { autoSwitchBitrate: { video: true } } } });
+        this.quality = "auto";
+      } else {
+        if (!Number.isInteger(selection) || !this.levels.some((level) => level.index === selection)) return;
+        player.setRepresentationForTypeByIndex("video", selection);
+        player.updateSettings({ streaming: { abr: { autoSwitchBitrate: { video: false } } } });
+        this.quality = selection;
+      }
+      this.callbacks.onQualities?.(this.levels, this.quality);
+    } catch {
+      // A quality change that dash.js rejects leaves the current rendition playing.
+    }
+  }
+
   private bindHlsEvents(hls: HlsLike, HlsCtor: typeof Hls): void {
     const events = HlsCtor.Events;
     const manifestEvent = events?.MANIFEST_PARSED ?? "hlsManifestParsed";
@@ -376,6 +503,24 @@ class DefaultPlaybackEngine implements PlaybackEngine {
         hls.destroy();
       } catch {
         // Nothing else can be cleaned up for a broken instance.
+      }
+    }
+
+    if (this.dash) {
+      const dash = this.dash;
+      this.dash = null;
+      for (const { event, handler } of this.dashHandlers) {
+        try {
+          dash.off(event, handler);
+        } catch {
+          // A partially initialized instance may not expose off().
+        }
+      }
+      this.dashHandlers = [];
+      try {
+        dash.reset();
+      } catch {
+        // reset() is best effort during teardown.
       }
     }
 
@@ -555,6 +700,11 @@ class DefaultPlaybackEngine implements PlaybackEngine {
     if (this.mode === "hls.js") {
       // Let hls.js recover MediaSource errors once before surfacing the failure.
       this.recoverOrFailMedia();
+      return;
+    }
+
+    if (this.mode === "dash.js") {
+      this.fail(code === 3 ? "CODEC_UNSUPPORTED" : "DASH_PLAYBACK_FAILED", `media-error-${code}`);
       return;
     }
 

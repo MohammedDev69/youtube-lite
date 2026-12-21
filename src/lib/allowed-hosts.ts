@@ -8,6 +8,7 @@ import { normalizeAllowedHostPattern } from "./url-validation";
 export const DEFAULT_MEDIA_HOSTS: readonly string[] = [
   "interactive-examples.mdn.mozilla.net",
   "test-streams.mux.dev",
+  "dash.akamaized.net",
 ];
 
 export const MAX_ALLOWED_HOSTS = 100;

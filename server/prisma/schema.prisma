@@ -1,0 +1,56 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum VideoKind {
+  UPLOAD
+  RESOLVED
+}
+
+enum VideoStatus {
+  UPLOADED
+  QUEUED
+  PROCESSING
+  READY
+  FAILED
+  UNPLAYABLE
+}
+
+model Video {
+  id              String      @id
+  kind            VideoKind
+  status          VideoStatus @default(QUEUED)
+  title           String?
+  sourceType      String
+  provider        String      @default("unknown")
+  originalUrl     String?     @db.Text
+  playbackUrl     String?     @db.Text
+  mimeType        String?
+  sizeBytes       BigInt?
+  durationSeconds Float?
+  width           Int?
+  height          Int?
+  videoCodec      String?
+  audioCodec      String?
+  progress        Int         @default(0)
+  errorCode       String?
+  errorMessage    String?
+  storagePrefix   String?
+  sourceObjectKey String?
+  posterKey       String?
+  hlsKey          String?
+  dashKey         String?
+  renditions      Json?
+  subtitles       Json?
+  metadata        Json?
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  @@index([kind, createdAt])
+  @@index([status])
+}

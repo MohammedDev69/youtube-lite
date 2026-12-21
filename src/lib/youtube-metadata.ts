@@ -1,6 +1,7 @@
 export interface YouTubeMetadata {
   title: string;
   authorName: string;
+  thumbnailUrl: string | null;
 }
 
 const OEMBED_ENDPOINT = "https://www.youtube.com/oembed";
@@ -14,10 +15,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * Fetches official oEmbed metadata (title and channel) for a YouTube video.
- * The request goes from the browser straight to youtube.com (oEmbed allows CORS),
- * so the link never touches this site's server. Returns null when metadata is
- * unavailable (private, removed, offline, timeout) — playback is never blocked.
+ * Fetches official oEmbed metadata (title, channel, thumbnail) for a YouTube
+ * video. It runs on the server and never blocks playback: null means details
+ * are unavailable (private, removed, offline, timeout).
  */
 export async function fetchYouTubeMetadata(videoId: string, signal?: AbortSignal): Promise<YouTubeMetadata | null> {
   if (!VIDEO_ID_PATTERN.test(videoId)) return null;
@@ -43,7 +43,15 @@ export async function fetchYouTubeMetadata(videoId: string, signal?: AbortSignal
     const authorName = typeof data.author_name === "string" ? data.author_name.trim() : "";
     if (title === "") return null;
 
-    return { title: title.slice(0, MAX_TITLE_LENGTH), authorName: authorName.slice(0, MAX_AUTHOR_LENGTH) };
+    const rawThumbnail = typeof data.thumbnail_url === "string" ? data.thumbnail_url.trim() : "";
+    const thumbnailUrl =
+      rawThumbnail.startsWith("https://") && rawThumbnail.length <= 2048 ? rawThumbnail : null;
+
+    return {
+      title: title.slice(0, MAX_TITLE_LENGTH),
+      authorName: authorName.slice(0, MAX_AUTHOR_LENGTH),
+      thumbnailUrl,
+    };
   } catch {
     return null;
   } finally {

@@ -9,31 +9,35 @@ export function SiteFooter() {
         <div>
           <p className="font-mono text-[10px] font-medium uppercase tracking-[0.2em] text-muted-foreground">Privacy</p>
           <p className="mt-3 max-w-sm text-[13px] leading-relaxed text-muted-foreground">
-            No accounts, uploads, or analytics scripts. Direct links are checked against this site&apos;s allowlist, then
-            your browser streams from the media host. YouTube links load YouTube&apos;s official embedded player
-            (youtube-nocookie.com) only when you press Play.
+            No accounts and no analytics scripts. Direct links are checked on this site&apos;s server against an
+            allowlist before your browser streams from the media host. Uploads are stored and processed by this
+            platform. YouTube links return public metadata only; nothing is embedded.
           </p>
         </div>
 
         <div>
           <p className="font-mono text-[10px] font-medium uppercase tracking-[0.2em] text-muted-foreground">Formats</p>
           <p className="mt-3 text-[13px] leading-relaxed text-muted-foreground">
-            YouTube <span className="text-muted-foreground/50">/</span> MP4{" "}
-            <span className="text-muted-foreground/50">/</span> WebM <span className="text-muted-foreground/50">/</span> HLS
-            <span className="mt-1 block text-muted-foreground">H.264 + AAC gives the widest browser support.</span>
+            MP4 <span className="text-muted-foreground/50">/</span> WebM <span className="text-muted-foreground/50">/</span>{" "}
+            HLS <span className="text-muted-foreground/50">/</span> DASH
+            <span className="mt-1 block text-muted-foreground">
+              Uploads are transcoded to H.264 + AAC HLS for wide browser support.
+            </span>
           </p>
         </div>
 
         <div>
           <div className="flex items-center gap-2">
             <BrandMark className="size-5 rounded-md" />
-            <p className="font-mono text-[10px] font-medium uppercase tracking-[0.2em] text-muted-foreground">YouTube Lite</p>
+            <p className="font-mono text-[10px] font-medium uppercase tracking-[0.2em] text-muted-foreground">
+              YouTube Lite
+            </p>
           </div>
           <p className="mt-3 text-[13px] leading-relaxed text-muted-foreground">
             &copy; {year} YouTube Lite. Independent project, not affiliated with YouTube or Google.
           </p>
           <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
-            Stream only media you own or are authorized to distribute.
+            Stream or upload only media you own or are authorized to distribute.
           </p>
         </div>
       </div>

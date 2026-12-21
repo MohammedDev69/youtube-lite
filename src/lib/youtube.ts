@@ -38,6 +38,18 @@ export function parseStartSeconds(raw: string | null): number | null {
   return Number.isSafeInteger(seconds) && seconds > 0 ? seconds : null;
 }
 
+/** True when the input points at a YouTube host, even if it is not a single video. */
+export function isYouTubeHost(input: string): boolean {
+  const trimmed = input.trim();
+  if (trimmed === "" || trimmed.length > MAX_URL_LENGTH || /[\s\u0000-\u001f\u007f]/.test(trimmed)) return false;
+  const candidate = /^[a-z][a-z0-9+.-]*:/i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  try {
+    return YOUTUBE_HOSTS.has(new URL(candidate).hostname.toLowerCase().replace(/\.$/, ""));
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Recognizes single-video YouTube links (watch, youtu.be, Shorts, Live, embed).
  * Returns reason "invalid-youtube" for YouTube pages that are not a single video
@@ -61,7 +73,7 @@ export function parseYouTubeUrl(input: string): YouTubeParseResult {
   const host = url.hostname.toLowerCase().replace(/\.$/, "");
   if (!YOUTUBE_HOSTS.has(host)) return { ok: false, reason: "not-youtube" };
 
-  // Embeds are always served over HTTPS; an http:// YouTube link is upgraded by the embed URL.
+  // YouTube links are only used for metadata; http:// links are recognized and canonicalized to https.
   if ((url.protocol !== "https:" && url.protocol !== "http:") || url.port !== "" || url.username !== "" || url.password !== "") {
     return { ok: false, reason: "invalid-youtube" };
   }
@@ -81,11 +93,4 @@ export function parseYouTubeUrl(input: string): YouTubeParseResult {
   const startSeconds = parseStartSeconds(url.searchParams.get("t") ?? url.searchParams.get("start"));
   const canonicalUrl = `https://www.youtube.com/watch?v=${videoId}${startSeconds !== null ? `&t=${startSeconds}s` : ""}`;
   return { ok: true, target: { videoId, startSeconds }, canonicalUrl };
-}
-
-/** Builds the privacy-enhanced embed URL. No API key or server call is involved. */
-export function buildYouTubeEmbedUrl(videoId: string, startSeconds: number | null = null): string {
-  const params = new URLSearchParams({ autoplay: "1", playsinline: "1", rel: "0" });
-  if (startSeconds !== null && startSeconds > 0) params.set("start", String(startSeconds));
-  return `https://www.youtube-nocookie.com/embed/${encodeURIComponent(videoId)}?${params.toString()}`;
 }

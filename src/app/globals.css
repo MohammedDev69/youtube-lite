@@ -71,6 +71,29 @@
   }
 }
 
+/* media-chrome reads theming from CSS custom properties on the controller. */
+.player-shell media-controller {
+  --media-primary-color: #8b6cf6;
+  --media-secondary-color: #f4f2f8;
+  --media-text-color: #f4f2f8;
+  --media-icon-color: #f4f2f8;
+  --media-control-background: rgba(9, 9, 12, 0.72);
+  --media-control-hover-background: rgba(255, 255, 255, 0.16);
+  --media-control-height: 3rem;
+  --media-range-background: rgba(255, 255, 255, 0.16);
+  --media-range-track-background: rgba(255, 255, 255, 0.24);
+  --media-range-bar-color: #8b6cf6;
+  --media-range-thumb-background: #8b6cf6;
+  --media-font-family: var(--font-sans);
+  --media-font-weight: 500;
+  --media-tooltip-background-color: #191920;
+  --media-tooltip-color: #f4f2f8;
+}
+
+.player-shell media-controller video {
+  object-fit: contain;
+}
+
 /* Fullscreen the whole player card so quality and speed stay reachable. */
 .player-shell:fullscreen {
   display: flex;
